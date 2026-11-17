@@ -51,6 +51,7 @@ Sidebar.CONSOLES = {
   { id = "gbc", name = "Game Boy Color",    short = "GBC" },
   { id = "gba", name = "Game Boy Advance",  short = "GBA" },
   { id = "nds", name = "Nintendo DS",       short = "DS" },
+  { id = "3ds", name = "Nintendo 3DS",      short = "3DS" },
 }
 
 -- The game TYPE a version belongs to. Every registered game is a Pokemon game;
@@ -1006,7 +1007,7 @@ function Sidebar.install(RI)
     local info = GameVersion.info(version)
     if not info then return false, "unknown game" end
     -- Pokemon tools on a Zelda cartridge: there is nothing for them to open
-    if info.engine == "zelda" and (tool.id == "map" or tool.id == "save" or tool.id == "translate"
+    if (info.engine or "pokemon") ~= "pokemon" and (tool.id == "map" or tool.id == "save" or tool.id == "translate"
         or tool.id == "saveImport" or tool.id == "saveExport") then
       return false, Strings("not for this game")
     end
@@ -1275,7 +1276,7 @@ function Sidebar.install(RI)
           g.setFont(self.stateFont or self.detailFont); col(P.ink, okUse and 1 or 0.55)
           g.print(ellipsize(g.getFont(), nameOf(v), cw - 28 * s), cx + 14 * s, cy + 12 * s)
           g.setFont(self.hintFont); col(okUse and P.detail or P.disabledInk)
-          g.print(okUse and Strings(Sidebar.CONSOLES[({gb=1,gbc=2,gba=3,nds=4})[Sidebar.consoleOf(v)]].name) or tostring(why),
+          g.print(okUse and Strings(Sidebar.CONSOLES[({gb=1,gbc=2,gba=3,nds=4,["3ds"]=5})[Sidebar.consoleOf(v)]].name) or tostring(why),
                   cx + 14 * s, cy + ch - self.hintFont:getHeight() - 12 * s)
           self._sb.toolGames[#self._sb.toolGames + 1] = r
         end
@@ -1648,17 +1649,17 @@ function Sidebar.install(RI)
     if mode == "off" then return nil end
     if mode == "video" then return "video" end
     -- the backdrop boots a POKEMON game's main menu; a Zelda one has none
-    if GameVersion.isZelda(mode) then return nil end
+    if GameVersion.ownRuntime(mode) then return nil end
     if GameVersion.VERSIONS[mode] then return self.ready[mode] and mode or nil end
     if mode == "game" and self.section == "games" and self.gamesView == "game"
-       and self.ready[self.tab] and not GameVersion.isZelda(self.tab) then
+       and self.ready[self.tab] and not GameVersion.ownRuntime(self.tab) then
       return self.tab
     end
     for _, r in ipairs(Sidebar.recent(opts)) do
-      if self.ready[r.v] and not GameVersion.isZelda(r.v) then return r.v end
+      if self.ready[r.v] and not GameVersion.ownRuntime(r.v) then return r.v end
     end
     local last = self:_sbLastSaved()
-    if last and GameVersion.isZelda(last) then return nil end
+    if last and GameVersion.ownRuntime(last) then return nil end
     return last
   end
 
@@ -1843,7 +1844,7 @@ function Sidebar.install(RI)
     -- only games that are imported and can actually run their menu
     for _, v in ipairs(GameVersion.ORDER) do
       local info = GameVersion.info(v)
-      if self.ready[v] == true and info and info.importable ~= false and info.engine ~= "zelda"
+      if self.ready[v] == true and info and info.importable ~= false and (info.engine or "pokemon") == "pokemon"
          and not Backdrop.failedFor(v) then
         bgValues[#bgValues + 1] = v; bgLabels[v] = nameOf(v)
       end

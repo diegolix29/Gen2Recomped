@@ -1069,6 +1069,63 @@ GameVersion.VERSIONS = {
   },
 
   -- -------------------------------------------------------------------------
+  -- OMEGA RUBY AND ALPHA SAPPHIRE: the first NINTENDO 3DS cartridges here.
+  --
+  -- `engine = "oras"`: the port lives in oras/ (see oras/README.md) and is
+  -- written step by step. Like Zelda, every Pokemon-only path that asks
+  -- isPokemon() leaves these out, so nothing can link, trade or walk with a
+  -- game that has no runtime yet; `importable = false` keeps the launcher on
+  -- COMING SOON, and oras/Import.lua refuses the import even under
+  -- POKEPORT_UNLOCK because there is no extractor for it to run.
+  --
+  -- NO SHA-1: a 3DS dump is ~1.9 GB and is never read whole. It is
+  -- recognised by its NCCH program id (oras/ctr/Rom.lua) -- one region-free
+  -- cartridge per version -- and must be DECRYPTED (GodMode9 / Azahar).
+  --
+  -- `generation = 6` is the Pokemon generation; `console = "3ds"` is what
+  -- isNds() and the launcher's console list go by.
+  omegaruby = {
+    id = "omegaruby",
+    generation = 6,
+    engine = "oras",
+    series = "pokemon",
+    console = "3ds",
+    family = "oras",
+    label = "Omega Ruby",
+    displayName = "Pokemon Omega Ruby",
+    launcherName = "Omega Ruby",
+    programId = "000400000011C400",
+    productCode = "CTR-P-ECRA",
+    cachePrefix = "omegaruby/",
+    saveSuffix = "_omegaruby",
+    importable = true,
+    experimental = true,
+    experimentalLabel = "PRE-ALPHA",
+    hasRunning = true,
+    dualScreen = true,
+  },
+  alphasapphire = {
+    id = "alphasapphire",
+    generation = 6,
+    engine = "oras",
+    series = "pokemon",
+    console = "3ds",
+    family = "oras",
+    label = "Alpha Sapphire",
+    displayName = "Pokemon Alpha Sapphire",
+    launcherName = "Alpha Sapphire",
+    programId = "000400000011C500",
+    productCode = "CTR-P-ECLA",
+    cachePrefix = "alphasapphire/",
+    saveSuffix = "_alphasapphire",
+    importable = true,
+    experimental = true,
+    experimentalLabel = "PRE-ALPHA",
+    hasRunning = true,
+    dualScreen = true,
+  },
+
+  -- -------------------------------------------------------------------------
   -- THE LEGEND OF ZELDA: the first games in this registry that are NOT Pokemon.
   --
   -- `engine = "zelda"` is the marker every Pokemon-only path checks
@@ -1133,6 +1190,7 @@ GameVersion.VERSIONS = {
 GameVersion.ORDER = { "red", "blue", "yellow", "gold", "silver", "crystal",
                       "firered", "emerald", "platinum",
                       "heartgold", "soulsilver", "black", "white",
+                      "omegaruby", "alphasapphire",
                       "alttp", "minishcap",
                       "prism", "polishedcrystal" }
 
@@ -1186,7 +1244,29 @@ end
 
 -- A Nintendo DS cartridge: a filesystem, two screens, a 3D field.
 function GameVersion.isNds(id)
+  local info = GameVersion.info(id)
+  if info and info.console and info.console ~= "nds" then return false end
   return GameVersion.generation(id) >= 4
+end
+
+-- A Nintendo 3DS cartridge (Omega Ruby / Alpha Sapphire, engine "oras").
+function GameVersion.is3ds(id)
+  local info = GameVersion.info(id)
+  return (info and info.console) == "3ds"
+end
+
+function GameVersion.isOras(id)
+  local info = GameVersion.info(id)
+  return (info and info.engine) == "oras"
+end
+
+-- The version a 3DS dump belongs to, by its NCCH program id, or nil.
+function GameVersion.forProgramId(programId)
+  programId = tostring(programId or ""):upper()
+  for id, info in pairs(GameVersion.VERSIONS) do
+    if info.programId == programId then return id end
+  end
+  return nil
 end
 
 -- TWO SCREENS: `GameVersion.isDualScreen` below. src/ui/SecondScreen.lua
@@ -1206,6 +1286,14 @@ end
 function GameVersion.isZelda(id)
   local info = GameVersion.info(id)
   return (info and info.engine) == "zelda"
+end
+
+-- A game with its OWN runtime (Zelda, ORAS): every Pokemon-only path -- the
+-- save editor, .sav import / export, translation, the Pokemon backdrop, the
+-- Monster Walker -- skips these. Unknown ids answer false.
+function GameVersion.ownRuntime(id)
+  local info = GameVersion.info(id)
+  return info ~= nil and (info.engine or "pokemon") ~= "pokemon"
 end
 
 function GameVersion.isPokemon(id)

@@ -1258,6 +1258,11 @@ local MARKER_PATH = "rom-cache.complete"
 -- The marker a finished import writes for a version: the generation tag plus
 -- that version's ROM hash, so both a format bump and a swapped ROM invalidate.
 local function markerFor(version)
+  -- ORAS (engine "oras", oras/README.md): no ROM hash, a 3DS dump is never
+  -- read whole; the marker carries the program id instead
+  if GameVersion.isOras and GameVersion.isOras(version) then
+    return require("oras.Import").markerLine(version)
+  end
   -- Zelda (engine "zelda"): the game module's own cacheVersion + ROM hash
   if GameVersion.isZelda and GameVersion.isZelda(version) then
     return require("src.zelda.ZeldaImport").markerLine(version)
@@ -1839,6 +1844,7 @@ local REQUIRED_FILES_GEN4 = {
 local function requiredFiles(version)
   -- a Zelda cache is judged by its module's isReady (readyReport), not a list
   if GameVersion.isZelda and GameVersion.isZelda(version) then return {} end
+  if GameVersion.isOras and GameVersion.isOras(version) then return {} end
   local gen = GameVersion.generation(version)
   if gen == 4 then
     -- HeartGold / SoulSilver open with HgssOakIntro (gen4_hgss_oak_art); their
@@ -1962,6 +1968,10 @@ local PAL = {
   chipBlackBot = { 24, 26, 32 },        -- #181a20
   chipWhiteTop = { 238, 240, 246 },     -- #eef0f6  White
   chipWhiteBot = { 146, 150, 164 },     -- #9296a4
+  chipOmegaRubyTop = { 232, 84, 72 },   -- #e85448  Omega Ruby
+  chipOmegaRubyBot = { 120, 22, 26 },   -- #78161a
+  chipAlphaSapphireTop = { 72, 132, 232 }, -- #4884e8  Alpha Sapphire
+  chipAlphaSapphireBot = { 20, 42, 118 },  -- #142a76
   chipPrismTop = { 106, 240, 150 },   -- #6af096  Prism
   chipPrismBot = { 22, 138, 82 },     -- #168a52
   -- Polished Crystal: amethyst, deliberately far from Crystal's cyan and
@@ -2106,8 +2116,10 @@ local function purgeSaveDirCache()
   -- under blue/) so it cannot shadow the portable game-folder cache.
   for _, version in ipairs(GameVersion.ORDER) do
     local prefix = GameVersion.cachePrefix(version)
+    -- Zelda and ORAS have no required-file list; their marker decides
+    local first = requiredFiles(version)[1]
     if saveDirHas(prefix .. MARKER_PATH)
-        or saveDirHas(prefix .. requiredFiles(version)[1]) then
+        or (first and saveDirHas(prefix .. first)) then
       removeTree(prefix .. "data/generated")
       removeTree(prefix .. "assets/generated")
       love.filesystem.remove(prefix .. MARKER_PATH)
@@ -2125,6 +2137,10 @@ end
 -- find out more than that it happened.
 function RomImporter.readyReport(version)
   version = version or "red"
+  -- ORAS: no importer yet, so never ready (oras/Import.lua)
+  if GameVersion.isOras and GameVersion.isOras(version) then
+    return require("oras.Import").readyReport(version)
+  end
   local CacheFs = require("src.import.CacheFs")
   if CacheFs.rootReport().kind == "portable" then
     -- Portable: the cache lives in the game folder next to the executable
@@ -2233,6 +2249,10 @@ end
 
 local function blockedImportReason(version, manifest)
   local info = GameVersion.info(version)
+  -- ORAS: refused even under POKEPORT_UNLOCK, there is no extractor to run
+  if info and info.engine == "oras" then
+    return require("oras.Import").blockedReason(version)
+  end
   -- Zelda: no game module in this build yet (src/zelda/<dir>/init.lua)
   if info and info.engine == "zelda" then
     local why = require("src.zelda.ZeldaImport").blockedReason(version)
@@ -3841,6 +3861,15 @@ end
 
 function RomImporter:startPath(path)
   if not path or self.workState=='working' then return end
+  -- A 3DS DUMP (~1.9 GB) is never read whole or hashed: oras/Import.lua
+  -- identifies it from its headers and says where the port stands.
+  local okOras, OrasImport = pcall(require, "oras.Import")
+  if okOras and OrasImport.looks3dsPath(path) then
+    local okId, id, why = pcall(OrasImport.identify, path)
+    if okId and id then return OrasImport.begin(self, path, id.version) end
+    self:setError("Unsupported 3DS dump: " .. tostring(okId and why or id))
+    return
+  end
   if self:_beginRomProbe(nil,path,path:match('[^/\\]+$') or path) then return end
   local data, readError = readExternalPath(path)
   if not data then
@@ -4773,7 +4802,7 @@ end
 -- Android mirrors ROM / mod import via love.system.pickFile("sav").
 function RomImporter:chooseSaveImport(version)
   if self.workState == "working" then return end
-  if GameVersion.isZelda(version) then return end
+  if GameVersion.ownRuntime(version) then return end
   if self.ios and love.system.getPickedFile then
     self.iosPendingKind = "sav"
     self.iosPendingVersion = version
@@ -4870,7 +4899,7 @@ end
 
 function RomImporter:exportSave(version)
   if self.workState == "working" then return end
-  if GameVersion.isZelda(version) then return end
+  if GameVersion.ownRuntime(version) then return end
   local ok, res = require("src.import.SaveFileIO").exportActiveSlot(version)
   if not ok then
     self.saveNotice[version] = { ok = false, text = tostring(res) }
@@ -4969,6 +4998,12 @@ function RomImporter:choose(version)
       self.pickPending = true
       self.pickTimer = 0
     end
+    return
+  end
+  -- a 3DS game takes a .3ds / .cci / .cxi (oras/Import.lua)
+  if GameVersion.is3ds and GameVersion.is3ds(self.chooseVersion) then
+    local p3 = chooseFileByExt({ "3ds", "cci", "cxi" }, GameVersion.info(self.chooseVersion).displayName)
+    if p3 then self:startPath(p3) end
     return
   end
   local path = chooseRom(GameVersion.info(self.chooseVersion).displayName)
@@ -8014,6 +8049,14 @@ function RomImporter:_drawTabBar(x, y, w, h, chip)
     { id = "white", letter = "W", top = PAL.chipWhiteTop,
       bot = PAL.chipWhiteBot, under = PAL.chipWhiteTop,
       label = Strings("WHITE"), ink = PAL.chipInkSilver },
+    -- Gen 6, the 3DS pair (engine "oras", oras/README.md): withheld, but
+    -- with chips so the panel can say where the port stands
+    { id = "omegaruby", letter = "OR", top = PAL.chipOmegaRubyTop,
+      bot = PAL.chipOmegaRubyBot, under = PAL.chipOmegaRubyTop,
+      label = Strings("OMEGA RUBY"), ink = PAL.white },
+    { id = "alphasapphire", letter = "AS", top = PAL.chipAlphaSapphireTop,
+      bot = PAL.chipAlphaSapphireBot, under = PAL.chipAlphaSapphireTop,
+      label = Strings("ALPHA SAPPHIRE"), ink = PAL.white },
     -- Zelda (engine "zelda"): cartridges, so before the hacks, as in ORDER
     { id = "alttp", letter = "LP", top = PAL.chipEmeraldTop,
       bot = PAL.chipEmeraldBot, under = PAL.chipEmeraldTop,
@@ -8249,6 +8292,8 @@ function RomImporter:_drawGamePanel(version, x, y, w, h, paged)
   end
   local locked = info == nil or withheld
   local partial = withheld
+  -- every game with its own runtime (Zelda, ORAS) skips the Pokemon tools
+  local ownRuntime = info ~= nil and (info.engine or "pokemon") ~= "pokemon"
   -- A VERSION THAT IMPORTS BUT HAS NOT BEEN PROVEN.
   --
   -- `importable = false` refuses the import; this refuses the impression that
@@ -8425,7 +8470,7 @@ function RomImporter:_drawGamePanel(version, x, y, w, h, paged)
     for _, sl in ipairs(self.slots[version] or {}) do
       if sl.id == activeId and sl.exists then sfExportEnabled = true; break end
     end
-    if zelda then sfImportEnabled, sfExportEnabled = false, false end
+    if ownRuntime then sfImportEnabled, sfExportEnabled = false, false end
   end
   local sfNotice = (not locked) and self.saveNotice[version] or nil
   local sfHintText, sfHintCol
@@ -8433,7 +8478,7 @@ function RomImporter:_drawGamePanel(version, x, y, w, h, paged)
     sfHintText, sfHintCol = sfNotice.text, (sfNotice.ok and PAL.green or PAL.red)
   elseif locked then
     sfHintText, sfHintCol = "Not available yet.", PAL.warning
-  elseif zelda then
+  elseif ownRuntime then
     sfHintText, sfHintCol = "Saves for this game live in the save slots.", PAL.warning
   elseif self.android then
     sfHintText, sfHintCol =
@@ -8468,7 +8513,7 @@ function RomImporter:_drawGamePanel(version, x, y, w, h, paged)
   -- The precondition itself has not moved: with no imported cache the editor
   -- opens on an empty map list, which looks broken rather than absent.
   local canMapEdit = (ready and not locked) and true or false
-  local showMapBtn = (self.onEditMaps and not zelda) and true or false
+  local showMapBtn = (self.onEditMaps and not ownRuntime) and true or false
   -- The row is reserved when EITHER button wants it. Keying the height off
   -- onEditTouchControls alone left touchY equal to playY on a build without
   -- it, which drew the map button straight over Play.
@@ -8571,7 +8616,7 @@ function RomImporter:_drawGamePanel(version, x, y, w, h, paged)
   -- Map Editor beside it when this game is imported: the two share the row,
   -- each taking half, so adding the second button did not push Play down.
   local tools={{rect="translateGameRect",label="Translate",enabled=true}}
-  if zelda then tools={} end
+  if ownRuntime then tools={} end
   if self.onEditTouchControls then table.insert(tools,1,{rect="touchControlsRect",label="Touch Controls",enabled=true})end
   if showMapBtn then table.insert(tools,#tools,{rect="mapEditorRect",label=MAP_EDITOR_LABEL,enabled=canMapEdit})end
   local toolW=(colW-(#tools-1)*10*s)/#tools
@@ -10059,7 +10104,7 @@ function RomImporter:_drawSaveSlotPanel(version, x, y, w, h, paged)
         -- this slot's file. Only when the host supplied onEditSave and the
         -- slot actually holds a save.
         local erect = nil
-        if self.onEditSave and slot.exists and not GameVersion.isZelda(version) then
+        if self.onEditSave and slot.exists and not GameVersion.ownRuntime(version) then
           local edW = self.hintFont:getWidth("Edit") + 24 * s
           local edX = delX - btnGap - edW
           erect = self:_chipButton(edX, delY, "Edit", {

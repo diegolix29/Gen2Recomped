@@ -259,6 +259,19 @@ local function bootGame(version)
     BootTrace.booted()
     return
   end
+  -- ORAS (engine "oras", oras/README.md): its own runtime, the same hand-off
+  if GameVersion.isOras and GameVersion.isOras(GameVersion.get()) then
+    local ov = GameVersion.get()
+    if bootedVersion then
+      pcall(function() require("src.import.CacheFs").unmountVersion(bootedVersion) end)
+      bootedVersion = nil
+    end
+    pcall(function() require("src.core.Data"):unloadGenerated() end)
+    pcall(function() require("src.render.Assets").invalidate() end)
+    Game = require("oras.Runtime").boot(ov)
+    BootTrace.booted()
+    return
+  end
 
   -- ONE PROCESS CAN BOOT TWO GAMES, AND `require` REMEMBERS THE FIRST.
   --

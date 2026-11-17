@@ -18,7 +18,8 @@
 local A = {}
 
 A.SYSTEMS = { gb = "Nintendo_-_Game_Boy", gbc = "Nintendo_-_Game_Boy_Color",
-              gba = "Nintendo_-_Game_Boy_Advance", nds = "Nintendo_-_Nintendo_DS" }
+              gba = "Nintendo_-_Game_Boy_Advance", nds = "Nintendo_-_Nintendo_DS",
+              ["3ds"] = "Nintendo_-_Nintendo_3DS" }
 
 A.TITLES = {
   red = { "Pokemon - Red Version (USA, Europe) (SGB Enhanced)" },
@@ -47,6 +48,8 @@ A.WIKI = {
   platinum = "Pokémon_Platinum", heartgold = "Pokémon_HeartGold_and_SoulSilver",
   soulsilver = "Pokémon_HeartGold_and_SoulSilver", black = "Pokémon_Black_and_White",
   white = "Pokémon_Black_and_White",
+  omegaruby = "Pokémon_Omega_Ruby_and_Alpha_Sapphire",
+  alphasapphire = "Pokémon_Omega_Ruby_and_Alpha_Sapphire",
   alttp = "The_Legend_of_Zelda:_A_Link_to_the_Past_and_Four_Swords",
   minishcap = "The_Legend_of_Zelda:_The_Minish_Cap",
 }

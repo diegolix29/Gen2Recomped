@@ -26,6 +26,16 @@ if (Test-Path -LiteralPath "cloud_clients.lua") {
 }
 Copy-Item -Recurse src, data, assets $stage
 
+# The ORAS port (oras\README.md) and the 3DS model decoders it borrows from
+# the Terrarium mod (oras\gfx\ModLib.lua): code only, no docs or tools
+Copy-Item -Recurse oras $stage
+Remove-Item "$stage\oras\docs", "$stage\oras\tools" -Recurse -Force -ErrorAction SilentlyContinue
+$orasLib = Join-Path $stage "bundlemods\Terrarium Advance Mod\lib"
+New-Item $orasLib -ItemType Directory -Force | Out-Null
+foreach ($lib in @("BCH", "H3D", "PICA", "Mat4", "LZ11")) {
+    Copy-Item -LiteralPath "bundlemods\Terrarium Advance Mod\lib\$lib.lua" -Destination $orasLib
+}
+
 # Strip generated ROM caches
 Remove-Item "$stage\data\generated" -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item "$stage\assets\generated" -Recurse -Force -ErrorAction SilentlyContinue
