@@ -14,13 +14,37 @@
 
 local GARC = require("oras.ctr.GARC")
 local Z = require("oras.data.Gen6Zones")
-local ML = require("oras.gfx.ModLib")
 
 local C = {}
 C.PATH = "a/0/2/1"
 C.HIDDEN = { sw_parts03 = true, sw_parts04 = true, sw_parts05 = true }
 
-function C.member(model) return (tonumber(model) or 0) % 4096 end
+-- A zone person's MODEL NUMBER: kind in the high bits, then an index.
+--   0x0000 + n  member n (people: tr / rstr)
+--   0x1000 + n  member 446 + n, the Pokemon block (pm0067 Machoke movers =
+--               0x1025, pm0261 Poochyena on Route 101 = 0x102D, Groudon /
+--               Kyogre / Rayquaza = 0x101B / 0x101D / 0x101F)
+--   0x2000 + n  "it" + n = member 353 + n (item balls it0001 / it0012, the
+--               room's dolls it0076 / it0078; 0x2000 = a hidden item, unseen)
+--   0x3000 + n  "ob" + n = member 509 + n
+-- C.RIVAL (122, a "monsball" slot) is the rival, the player's opposite:
+-- May in Oldale / the houses / the room, Brendan for a May player.
+C.RIVAL = 122
+C.BASE = { [1] = 446, [2] = 353, [3] = 509 }
+-- MODEL NUMBERS THAT LAND ON A "dummy" SLOT and the model the game shows
+-- there. Birch's bag on Route 101 is 0x2049 = it0073, a dummy (members
+-- 424-426 = it0071-0073 are dummies); the bag is it0074_00, member 427,
+-- whose texture is it0074_00_bag.
+C.DUMMY_STANDIN = { [0x2049] = 427 }
+
+function C.member(model, playerFemale)
+  local m = tonumber(model) or 0
+  if C.DUMMY_STANDIN[m] then return C.DUMMY_STANDIN[m] end
+  local kind, n = math.floor(m / 4096), m % 4096
+  if C.BASE[kind] then return C.BASE[kind] + n end
+  if n == C.RIVAL and C.rivals then return playerFemale and C.rivals.male or C.rivals.female end
+  return n
+end
 
 local function arc(rom)
   rom._orasChars = rom._orasChars or { garc = assert(GARC.open(rom, C.PATH)), cache = {} }
@@ -31,7 +55,7 @@ end
 function C.name(rom, member)
   local a = arc(rom)
   if member < 0 or member >= a.garc.count then return nil end
-  local B, H = ML.require("BCH"), ML.require("H3D")
+  local B, H = require("oras.ctr.Bch"), require("oras.ctr.H3d")
   local p = Z.unpack((a.garc:member(member)))
   local f = p and p[0]
   if not (f and f:sub(1, 4) == "BCH\0") then return nil end
@@ -47,7 +71,7 @@ function C.load(rom, member)
   if a.cache[member] ~= nil then return a.cache[member] or nil end
   a.cache[member] = false
   if member <= 0 or member >= a.garc.count then return nil, "no such character" end
-  local B, H, PICA = ML.require("BCH"), ML.require("H3D"), ML.require("PICA")
+  local B, H, PICA = require("oras.ctr.Bch"), require("oras.ctr.H3d"), require("oras.ctr.Pica")
   local p = Z.unpack((a.garc:member(member)))
   local raw = p and p[0]
   if not (raw and raw:sub(1, 4) == "BCH\0") then return nil, "no model" end
@@ -104,13 +128,13 @@ C.LEG_IK = { { "LThigh", "LLeg", "LFoot" }, { "RThigh", "RLeg", "RFoot" } }
 
 -- Posed vertex positions for motion `slot` (C.SLOTS), every frame:
 -- { frames = n, [f] = { [meshIndex] = { x, y, z, x, y, z ... } } } or nil.
--- The mod's decoders: GF1Motion.readPack + H3D.poser (with the field rigs'
+-- GfMotion.readPack + H3d.poser (with the field rigs'
 -- leg IK, as lib/ORASTrainers.lua bakes them) + H3D.skinning / skinPoint.
 function C.motion(c, slot, maxFrames)
   c.motions = c.motions or {}
   if c.motions[slot] ~= nil then return c.motions[slot] or nil end
   c.motions[slot] = false
-  local H, GF = ML.require("H3D"), ML.require("GF1Motion")
+  local H, GF = require("oras.ctr.H3d"), require("oras.ctr.GfMotion")
   local pack = c.motionPack
   if not (pack and #pack > 8) then return nil end
   local okR, skeleton, motions = pcall(GF.readPack, pack)
@@ -154,6 +178,7 @@ function C.players(rom)
     if found.male and found.female then break end
   end
   a.players = found
+  C.rivals = found
   return found
 end
 

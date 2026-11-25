@@ -23,7 +23,7 @@ Host.__index = Host
 -- (Game.capturePath, Game.speedOverride ...) and must get nil for them, and
 -- the host's own data fields (self.field) must read nil until set.
 for _, k in ipairs({ "load", "resize", "textinput", "focus", "visible", "wheelmoved",
-                     "mousepressed", "mousereleased", "mousemoved", "touchpressed", "touchmoved",
+                     "mousereleased", "mousemoved", "touchmoved",
                      "touchreleased", "joystickadded", "joystickremoved", "restartWithMods",
                      "onResume", "recenterLookPointer" }) do
   Host[k] = function() end
@@ -73,7 +73,7 @@ vec4 effect(vec4 color, Image tex, vec2 uv, vec2 sc) {
 #endif
 ]]
 
-local function mat4() return require("oras.gfx.ModLib").require("Mat4") end
+local function mat4() return require("oras.gfx.Mat4") end
 
 -- ------------------------------------------------------------ cache
 
@@ -97,6 +97,7 @@ end
 
 function R.boot(version)
   local self = setmetatable({}, Host)
+  self.FORMAT = R.FORMAT
   self.version = version
   self.info = GameVersion.info(version) or {}
   self.acc = 0
@@ -134,7 +135,14 @@ function Host:_load()
     zones = cacheTable(self.version, "oras_zones"),
     encounters = cacheTable(self.version, "oras_encounters"),
     pokemon = cacheTable(self.version, "pokemon"),
+    moves = cacheTable(self.version, "moves"),
+    trainers = cacheTable(self.version, "trainers"),
+    items = cacheTable(self.version, "items"),
   }
+  self.data = data
+  self.party, self.bag, self.box = {}, {}, {}
+  -- the engine's options (the shared options file, every generation's keys)
+  self:applyOptions(require("oras.ui.Menu").loadOptions())
   local k = cacheTable(self.version, "oras_constants")
   data.places = k and k.places
   if not data.zones then error("the ORAS cache has no zones: re-import the game", 0) end
@@ -147,9 +155,17 @@ function Host:_load()
   self.status = "Indexing area textures..."
   require("oras.gfx.Terrain").areaIndex(self.rom)
   coroutine.yield()
-  -- Brendan by default; ORAS_PLAYER=female for May (no save / choice yet)
+  -- the game's own font (a/1/6/7) for every window and menu
+  self.status = "Reading the font..."
+  local okF, font = pcall(require("oras.text.Cfnt").load, self.rom)
+  if okF and font then require("oras.ui.Text").setFont(font) end
+  -- the game's own UI layouts (step 8: oras/ui/Ui.lua, loaded when shown)
+  require("oras.ui.Ui").init(self.rom)
+  coroutine.yield()
+  -- Brendan by default; OPTIONS -> PLAYER (or ORAS_PLAYER=female) for May
   local players = require("oras.gfx.Character").players(self.rom)
-  self.playerMember = os.getenv("ORAS_PLAYER") == "female" and players.female or players.male
+  self.players = players
+  self.playerMember = self.playerFemale and players.female or players.male
   self.field = require("oras.field.Field").new(data, nil)
   -- step 6: people's events run from the zone scripts (pack part 2), their
   -- messages from the zone's story bank (header word 3) in English
@@ -160,9 +176,17 @@ function Host:_load()
   local gamePath, storyPath = Text.archives("en")
   local story = storyPath and GARC.open(self.rom, storyPath)
   local game = gamePath and GARC.open(self.rom, gamePath)
+  -- the OPTIONS screen's own words: game text bank 93 (CONFIRM, QUIT,
+  -- TEXT SPEED / SLOW / NORMAL / FAST, BATTLE EFFECTS / ON / OFF, BATTLE
+  -- STYLE / SWITCH / SET, each with its description line)
+  pcall(function() self.optionText = Text.bank(game:member(93)) end)
+  -- the X menu's words (bank 133: POKeMON, POKeDEX, BAG, {player}, SAVE,
+  -- OPTIONS)
+  pcall(function() self.menuText = Text.bank(game:member(133)) end)
   local banks = {}
   local itemNames
-  local female = os.getenv("ORAS_PLAYER") == "female"
+  local shared = GARC.open(self.rom, "a/0/2/9")
+  local female = self.playerFemale
   self.field.events = require("oras.script.Events").new({
     log = self.field.log,
     player = { name = female and "May" or "Brendan", female = female },
@@ -176,20 +200,200 @@ function Host:_load()
       if banks[bank] == nil then banks[bank] = Text.bank(story:member(bank)) or false end
       return banks[bank] or nil
     end,
+    -- events no zone main switches on (10591, 10600 ...): shared scripts
+    shared = function(m) return shared and shared:member(m) end,
+    sharedCount = function() return shared and shared.count or 0 end,
     -- {VAR} fills: item names = game text member 114 (17 = Potion)
     names = function(kind, id)
       if kind ~= "item" or not game then return nil end
       if itemNames == nil then itemNames = Text.bank(game:member(114)) or false end
       return itemNames and itemNames[id] or nil
     end,
+    -- step 7: Birch's bag and the party (oras/battle/Battle.lua records)
+    speciesName = function(id)
+      local sp = data.pokemon and data.pokemon[id]
+      return sp and sp.name or nil
+    end,
+    giveMon = function(species, level)
+      if not (data.pokemon and data.moves) then return end
+      local mon = require("oras.battle.Battle").newMon(data, species, level)
+      self.party[#self.party + 1] = mon
+      local sp = data.pokemon[species]
+      self.toast, self.toastT = ("%s joined your party!"):format(sp and sp.name or "?"), 2.5
+    end,
+    -- the bag (oras/ui/Menu.lua): addItem natives, item counts
+    addItem = function(id, n) self:addItem(id, n) end,
+    itemCount = function(id) return self.bag[id] or 0 end,
   })
-  -- new game: the common script's flag setup hides the people of later story
-  -- moments (no saves yet, so every session starts here)
-  local ng = self.field.events.NEW_GAME
-  local common = GARC.open(self.rom, ng.archive)
-  local ok, err = pcall(self.field.events.newGame, self.field.events, common and common:member(ng.member))
-  if not ok then self.field.log[#self.field.log + 1] = "new game script failed: " .. tostring(err) end
-  self.field:start(tonumber(os.getenv("ORAS_ZONE") or "") or R.START_ZONE)
+  self.sharedPack = shared
+  -- STORY PROGRESS: saved works / flags + where the player stands, written
+  -- after every script that ran (R.STORY_FILE in the save dir); none = a
+  -- new game, whose Littleroot scene (work 0x4082 = 0) is the moving truck
+  self.field.onEventEnd = function(f) self:saveStory() end
+  local st = not os.getenv("ORAS_ZONE") and self:loadStory()
+  if st then
+    self.field.events:setStory(st)
+    self.party = type(st.party) == "table" and st.party or {}
+    self.bag = type(st.bag) == "table" and st.bag or {}
+    self.box = type(st.box) == "table" and st.box or {}
+    self.playSeconds = tonumber(st.playSeconds) or 0
+    -- a story saved past Birch's bag (work 0x4076 >= 3) with no Pokemon:
+    -- the first step-7 build missed the bag's native. Pick now, then the
+    -- Poochyena battle the bag leads into.
+    local ev = self.field.events
+    if #self.party == 0 and (ev.works[0x4076] or 0) >= 3 then
+      ev:openStarterPick(function()
+        local fb = ev.FIRST_BATTLE
+        ev.app = { kind = "battle" }
+        ev.battleRequest = { species = fb.species, form = 0, level = fb.level, noRun = true, scripted = true }
+      end)
+    end
+    self.field.log[#self.field.log + 1] = ("story loaded: zone %s at %s,%s"):format(tostring(st.zone), tostring(st.x), tostring(st.z))
+    self.field:go(st.zone, st.x, st.z)
+  else
+    self:newStory()
+  end
+end
+
+R.STORY_FILE = "oras_story_%s.lua"
+
+-- a Lua literal of plain data (numbers, strings, booleans, nested tables):
+-- the party in the story file
+function R.literal(v, indent)
+  local t = type(v)
+  if t == "number" then return (v == math.floor(v)) and ("%d"):format(v) or ("%.17g"):format(v) end
+  if t == "string" then return ("%q"):format(v) end
+  if t == "boolean" then return tostring(v) end
+  if t ~= "table" then return "nil" end
+  indent = indent or ""
+  local inner = indent .. "  "
+  local parts, n = {}, #v
+  for i = 1, n do parts[#parts + 1] = inner .. R.literal(v[i], inner) end
+  local keys = {}
+  for k in pairs(v) do
+    if not (type(k) == "number" and k >= 1 and k <= n and k == math.floor(k)) then keys[#keys + 1] = k end
+  end
+  table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+  for _, k in ipairs(keys) do
+    local key = (type(k) == "string" and k:match("^[%a_][%w_]*$")) and k or ("[" .. R.literal(k) .. "]")
+    parts[#parts + 1] = inner .. key .. " = " .. R.literal(v[k], inner)
+  end
+  if #parts == 0 then return "{}" end
+  return "{\n" .. table.concat(parts, ",\n") .. ",\n" .. indent .. "}"
+end
+
+function Host:storyFile() return R.STORY_FILE:format(tostring(self.version or "oras")) end
+
+-- a new game: clear the story, run the new-game flag setup, start in Littleroot
+function Host:newStory()
+  local f = self.field
+  local ev = f.events
+  ev:setStory(nil)
+  self.party, self.bag, self.box = {}, {}, {}
+  self.battleView, self.menu = nil, nil
+  ev.app, ev.battleRequest, ev.choice = nil, nil, nil
+  ev.override, ev.vm, ev.stack, ev.pages, ev.text, ev.moves = {}, nil, {}, nil, nil, {}
+  local ng = ev.NEW_GAME
+  local common = require("oras.ctr.GARC").open(self.rom, ng.archive)
+  local ok, err = pcall(ev.newGame, ev, common and common:member(ng.member))
+  if not ok then f.log[#f.log + 1] = "new game script failed: " .. tostring(err) end
+  f:start(tonumber(os.getenv("ORAS_ZONE") or "") or R.START_ZONE)
+end
+
+-- the bag: { [item id] = count }
+function Host:addItem(id, n)
+  if not id or id <= 0 then return end
+  self.bag[id] = math.max(0, (self.bag[id] or 0) + (n or 1))
+  if self.bag[id] == 0 then self.bag[id] = nil end
+end
+
+function Host:itemName(id)
+  local it = self.data and self.data.items and self.data.items[id]
+  return it and it.name or ("item " .. tostring(id))
+end
+
+Host.NATURES = { [0] = "Hardy", "Lonely", "Brave", "Adamant", "Naughty", "Bold", "Docile", "Relaxed", "Impish",
+  "Lax", "Timid", "Hasty", "Serious", "Jolly", "Naive", "Modest", "Mild", "Quiet", "Bashful", "Rash", "Calm",
+  "Gentle", "Sassy", "Careful", "Quirky" }
+function Host:natureName(n) return Host.NATURES[n or 0] or "?" end
+
+-- the engine's options, as this runtime uses them (OPTIONS screen and boot):
+-- game speed, video mode, frame cap, text speed, battle effects, player
+Host.TEXT_CPS = { [5] = 30, [3] = 60, [1] = 0 }   -- characters a second; 0 = at once
+function Host:applyOptions(opts)
+  opts = opts or {}
+  self.options = opts
+  -- the engine's option rows and SecondScreen read game.save.options
+  self.save = self.save or {}
+  self.save.options = opts
+  -- CAM TILT (the dual-screen camera row): CARTRIDGE = the ORAS camera,
+  -- an angle = an overhead view leaned that far, FIRST / THIRD PERSON
+  pcall(function()
+    local chosen = require("src.render.Gen4Camera").sync(self)
+    if chosen == "first" or chosen == "third" then self.camMode = chosen
+    elseif type(chosen) == "number" then self.camMode, self.camTiltDeg = "custom", chosen
+    elseif chosen == "cartridge" and (self.camMode == "custom") then self.camMode = "overhead" end
+  end)
+  -- 3D RES: the 3D view rendered at this multiple and drawn down
+  pcall(function()
+    local scale = require("src.render.Gen4Ground").syncRenderScale(self)
+    self.renderScale = tonumber(scale) or 1
+  end)
+  self.speed = tonumber(opts.speed) or 1
+  self.textCps = Host.TEXT_CPS[tonumber(opts.textSpeed) or 3] or 60
+  pcall(function() require("src.core.VideoMode").applyOptions(opts) end)
+  pcall(function() require("src.core.FrameCap").applyOptions(opts) end)
+  local female = opts.orasPlayer == "female" or (opts.orasPlayer == nil and os.getenv("ORAS_PLAYER") == "female")
+  if female ~= self.playerFemale then
+    self.playerFemale = female
+    if self.players then
+      self.playerMember = female and self.players.female or self.players.male
+      self.chars = {}
+    end
+    local ev = self.field and self.field.events
+    if ev and ev.opts.player then ev.opts.player.name, ev.opts.player.female = female and "May" or "Brendan", female end
+  end
+end
+
+-- text appears at the TEXT SPEED option's rate (a new line restarts it)
+function Host:typed(text)
+  if not text then self.typedText = nil return nil end
+  if text ~= self.typedText then self.typedText, self.typedT = text, love.timer.getTime() end
+  local cps = self.textCps or 60
+  if cps <= 0 then return text end
+  local n = math.floor((love.timer.getTime() - self.typedT) * cps)
+  if n >= #text then return text end
+  return text:sub(1, n)
+end
+
+function Host:saveStory()
+  local f = self.field
+  if not (f and f.events and f.zone) then return end
+  local st = f.events:story()
+  local L = { "return {", ("  zone = %d, x = %d, z = %d,"):format(f.zone, f.gx or 0, f.gz or 0), "  works = {" }
+  local keys = {}
+  for k in pairs(st.works) do keys[#keys + 1] = k end
+  table.sort(keys)
+  for _, k in ipairs(keys) do L[#L + 1] = ("    [%d] = %d,"):format(k, st.works[k]) end
+  L[#L + 1] = "  },"
+  L[#L + 1] = "  flags = { " .. table.concat(st.flags, ", ") .. " },"
+  L[#L + 1] = "  party = " .. R.literal(self.party or {}, "  ") .. ","
+  L[#L + 1] = "  bag = " .. R.literal(self.bag or {}, "  ") .. ","
+  L[#L + 1] = "  box = " .. R.literal(self.box or {}, "  ") .. ","
+  L[#L + 1] = ("  playSeconds = %d,"):format(math.floor(self.playSeconds or 0))
+  L[#L + 1] = "}"
+  love.filesystem.write(self:storyFile(), table.concat(L, "\n") .. "\n")
+end
+
+function Host:loadStory()
+  local src = love.filesystem.getInfo(self:storyFile()) and love.filesystem.read(self:storyFile())
+  if not src then return nil end
+  local fn = loadstring and loadstring(src) or load(src)
+  if not fn then return nil end
+  setfenv(fn, {})
+  local ok, st = pcall(fn)
+  if ok and type(st) == "table" and tonumber(st.zone) then return st end
+  return nil
 end
 
 -- bake a matrix across frames, then build its GPU meshes
@@ -295,6 +499,8 @@ function Host:update(dt)
     return
   end
   if self.job then return self:_resume() end
+  -- play time (the save screen's; kept in the story file)
+  self.playSeconds = (self.playSeconds or 0) + math.min(dt, 0.25)
   local f = self.field
   if f and f.pending then
     local req = f.pending
@@ -302,10 +508,90 @@ function Host:update(dt)
     self.job = coroutine.create(function() self:_bake(req) end)
     return self:_resume()
   end
-  self.acc = self.acc + math.min(dt, 0.25)
+  -- step 7: a script asked for a battle (oras/battle/BattleView.lua)
+  local ev = f and f.events
+  if ev and ev.battleRequest and not self.battleView then
+    local req = ev.battleRequest
+    ev.battleRequest = nil
+    if #self.party == 0 then
+      -- no Pokemon to fight with: the script goes on as if it was won
+      f.log[#f.log + 1] = "battle skipped: empty party"
+      ev:appDone("win")
+    else
+      local View = require("oras.battle.BattleView")
+      local view = View.new(self, self.data, self.party, req)
+      self.status = "Loading the battle..."
+      self.job = coroutine.create(function()
+        -- the stage and each Pokemon are read from the dump; the
+        -- status says which
+        view:load(function(s) self.status = s end)
+        self.battleView = view
+      end)
+      return self:_resume()
+    end
+  end
+  self.acc = self.acc + math.min(dt, 0.25) * (self.speed or 1)
   while self.acc >= R.DT do
     self.acc = self.acc - R.DT
     Input:step()
+    local bv = self.battleView
+    -- one tap per tick (bottom-screen space, from mouse / touch)
+    local tap = self.taps and table.remove(self.taps, 1)
+    local menuInput = {
+      a = Input:wasPressed("a"), b = Input:wasPressed("b"), x = Input:wasPressed("x"),
+      tap = tap,
+      upPressed = Input:wasPressed("up"), downPressed = Input:wasPressed("down"),
+      leftPressed = Input:wasPressed("left"), rightPressed = Input:wasPressed("right"),
+    }
+    -- step 8: an open menu takes the input (field START menu, battle BAG /
+    -- POKEMON)
+    if self.menu then
+      if not self.menu:update(menuInput) then self.menu = nil end
+      goto continue
+    end
+    if bv and bv.battle.request and not bv.battle.done then
+      self.menu = require("oras.ui.Menu").open(self, bv.battle.request == "bag" and "battleBag" or "battleParty", bv.battle)
+      goto continue
+    end
+    if not bv and f and not f.events:busy() and not f.moving
+        and (Input:wasPressed("start") or Input:wasPressed("x")) then
+      self.menu = require("oras.ui.Menu").open(self, "field")
+      goto continue
+    end
+    if bv then
+      bv:update(R.DT, bv:tapInput(tap, {
+        a = Input:wasPressed("a"), b = Input:wasPressed("b"),
+        upPressed = Input:wasPressed("up"), downPressed = Input:wasPressed("down"),
+        leftPressed = Input:wasPressed("left"), rightPressed = Input:wasPressed("right"),
+      }))
+      if bv.battle.done then
+        local result = bv.battle.result
+        self.battleView = nil
+        -- a lost battle does not black out yet: the party is healed and
+        -- the story carries on
+        if result == "lose" then
+          for _, m in ipairs(self.party) do
+            m.hp = m.stats.hp
+            for _, mv in ipairs(m.moves) do mv.pp = mv.maxPp end
+          end
+        end
+        -- caught: into the party, or the box when it is full
+        if result == "caught" and bv.battle.caught then
+          local mon = bv.battle.caught
+          if #self.party < 6 then self.party[#self.party + 1] = mon else self.box[#self.box + 1] = mon end
+          self:saveStory()
+        end
+        -- a beaten trainer stays beaten (Field.trainerBeaten)
+        if bv.req.trainer and result == "win" then
+          ev.flags[f.TRAINER_FLAG + bv.req.trainer] = true
+          self:saveStory()
+        end
+        f.log[#f.log + 1] = ("battle with %s ended: %s"):format(
+          bv.req.trainer and ("trainer " .. bv.req.trainer) or ("#" .. tostring(bv.req.species)), tostring(result))
+        ev:appDone(result)
+      end
+      goto continue
+    end
     if Input:wasPressed("select") then self:cycleCamera() end
     if f then
       local free = self:_freeCam()
@@ -319,12 +605,15 @@ function Host:update(dt)
         run = Input:isDown("b"), a = Input:wasPressed("a"),
         -- script choices (Yes / No, menus): cursor and cancel
         upPressed = Input:wasPressed("up"), downPressed = Input:wasPressed("down"), b = Input:wasPressed("b"),
+        -- a tap on the bottom screen's Yes / No buttons
+        pick = tap and self:_tapChoice(tap),
         -- test aid: hold R (or Tab) to walk through collision
         ghost = Input:isDown("r") or love.keyboard.isDown("tab"),
       })
       if not ok then return self:_fail("field", err) end
       if f.toast then self.toast, self.toastT, f.toast = f.toast, 2.5, nil end
     end
+    ::continue::
   end
   self:_turn(dt)
   if self.toastT then self.toastT = self.toastT - dt; if self.toastT <= 0 then self.toastT = nil end end
@@ -402,7 +691,9 @@ function Host:_camera(px, py, pz)
   if mode == "overhead" then
     return { px, py + R.DIST * math.sin(R.PITCH), pz + R.DIST * math.cos(R.PITCH) }, { px, py + 20, pz }, R.FOV, 20
   end
-  local tilt = R.TILT[mode]
+  -- CAM TILT's angles are from the horizon (90 = straight down): the
+  -- orbit's lean back from straight down is the rest
+  local tilt = R.TILT[mode] or (mode == "custom" and math.max(0, 90 - (self.camTiltDeg or 50)))
   if tilt then
     -- the orbit leaned back from straight down by the rung's angle
     local a = math.rad(tilt)
@@ -448,6 +739,10 @@ function Host:_turn(dt)
 end
 
 function Host:_target(w, h)
+  -- 3D RES: the canvas is that multiple of the area, drawn back down
+  local rs = math.max(1, math.min(4, self.renderScale or 1))
+  self.rs = rs
+  w, h = math.floor(w * rs), math.floor(h * rs)
   if self.canvas and self.cw == w and self.ch == h then return end
   local g = love.graphics
   self.canvas = g.newCanvas(w, h)
@@ -463,7 +758,7 @@ function Host:_drawWorld()
   local g = love.graphics
   local f = self.field
   if not (f and f.mat and self.draws) then return end
-  local w, h = g.getDimensions()
+  local w, h = self.mainW or g.getWidth(), self.mainH or g.getHeight()
   self:_target(w, h)
   if not self.shader then
     local ok, sh = pcall(g.newShader, SHADER)
@@ -525,7 +820,26 @@ function Host:_drawWorld()
   end
   g.pop()
   g.setColor(1, 1, 1, 1)
-  g.draw(self.canvas)
+  g.draw(self.canvas, 0, 0, 0, 1 / (self.rs or 1), 1 / (self.rs or 1))
+end
+
+-- step 7: the battle stage, into the same canvas as the field
+function Host:_drawBattle()
+  local g = love.graphics
+  local w, h = self.mainW or g.getWidth(), self.mainH or g.getHeight()
+  self:_target(w, h)
+  if not self.shader then
+    local ok, sh = pcall(g.newShader, SHADER)
+    if not ok then return self:_fail("shader", sh) end
+    self.shader = sh
+  end
+  g.push("all")
+  if self.depth then g.setCanvas({ self.canvas, depthstencil = self.depth })
+  else g.setCanvas({ self.canvas, depthstencil = true }) end
+  self.battleView:draw3D(self.shader, mat4(), self.cw, self.ch)
+  g.pop()
+  g.setColor(1, 1, 1, 1)
+  g.draw(self.canvas, 0, 0, 0, 1 / (self.rs or 1), 1 / (self.rs or 1))
 end
 
 -- a field character's GPU meshes (oras/gfx/Character.lua) for one frame of
@@ -535,7 +849,7 @@ function Host:_character(member, slot, frame)
   self.chars = self.chars or {}
   local Char = require("oras.gfx.Character")
   if not member then return nil end
-  local m = Char.member(member)
+  local m = Char.member(member, self.playerFemale)
   local key = m .. "|" .. tostring(slot) .. "|" .. tostring(frame)
   if self.chars[key] ~= nil then return self.chars[key] or nil end
   self.chars[key] = false
@@ -580,6 +894,16 @@ end
 
 function Host:_drawCharacter(member, matrix, fallback, slot, frame)
   local g = love.graphics
+  -- a "dummy" slot (Birch's bag on Route 101, 0x2049 -> member 426) is the
+  -- game's placeholder for something drawn another way: nothing to show
+  -- (the person is still there to talk to)
+  self.dummies = self.dummies or {}
+  local m = require("oras.gfx.Character").member(member, self.playerFemale)
+  if self.dummies[m] == nil then
+    local ok, name = pcall(require("oras.gfx.Character").name, self.rom, m)
+    self.dummies[m] = ok and name == "dummy" or false
+  end
+  if self.dummies[m] then return end
   self.shader:send("model", "row", matrix)
   local list = self:_character(member, slot, frame)
   if not list and slot then list = self:_character(member, nil, nil) end
@@ -670,65 +994,155 @@ end
 
 function Host:draw()
   local g = love.graphics
+  local W, H = g.getDimensions()
+  local SS = require("src.ui.SecondScreen")
+  local Text = require("oras.ui.Text")
+  -- the top screen's area: the whole window, or its half when the bottom
+  -- screen shares it (2ND SCREEN = TOP/BOTTOM / SIDE BY SIDE)
+  local okM, mw, mh = pcall(SS.mainSize, self, W, H)
+  if not okM then mw, mh = W, H end
+  self.mainW, self.mainH = mw, mh
   g.push("all")
   g.origin()
   g.clear(0.08, 0.09, 0.12, 1)
-  local ok, err = pcall(self._drawWorld, self)
+  local ok, err = pcall(self.battleView and self._drawBattle or self._drawWorld, self)
   if not ok then self:_fail("draw", err) end
   g.pop()
-  local w, h = g.getDimensions()
-  g.setFont(self.font)
+  local w, h = mw, mh
+  g.push("all")
+  g.setScissor(0, 0, w, h)
+  self:_drawTop(w, h, Text)
+  g.pop()
+  -- the bottom screen (PokeNav Plus in the field, the commands in battle)
+  local okB, errB = pcall(self._drawBottomScreen, self, SS, W, H)
+  if not okB then self.bottomError = tostring(errB) end
+  if self.menu and not self.menuOnBottom then
+    g.push("all"); g.setScissor(0, 0, w, h)
+    pcall(self.menu.draw, self.menu, w, h, self.font, self.small)
+    g.pop()
+  end
+end
+
+-- the bottom screen through the engine's SecondScreen (the same modes Gen 4 /
+-- Gen 5 offer: SWAP, CORNER, DEVICE, TOP/BOTTOM, SIDE BY SIDE, OFF)
+function Host:_drawBottomScreen(SS, W, H)
+  local mode = SS.mode(self)
+  self.bottomOn = mode ~= "off" and (mode ~= "swap" or SS.raised(self))
+  self.menuOnBottom = self.menu and self.bottomOn
+    and (self.options or {}).gen4StartMenuStyle == "bottom" and self.menu.mode == "field" or false
+  if not self.bottomOn then return end
+  if mode == "inset" then SS.drawFrame(self) end
+  SS.draw(self, function()
+    local bw, bh = 256, 192
+    local f = self.field
+    local choice = f and f.events and f.events.choice
+    local Ui = require("oras.ui.Ui")
+    if self.battleView then
+      -- an open battle BAG / POKEMON takes the bottom screen (the game's
+      -- item_category ... / poke_list), else the commands
+      if not (self.menu and self.menu:drawBottom(bw, bh)) then self.battleView:drawBottom(bw, bh) end
+    elseif choice and not choice.done and #choice.options == 2
+        and Ui.yesno(choice.options, choice.cursor, bw, bh) then
+      -- the game's Yes / No buttons
+    else self:_drawPokeNav(bw, bh) end
+    -- the X menu's buttons (ORAS's own bottom-screen menu)
+    if self.menu and self.menu.mode == "field" then self.menu:drawBottom(bw, bh) end
+    if self.menuOnBottom then self.menu:draw(bw, bh, self.font, self.small) end
+  end)
+  SS.composeWindow(self)
+  pcall(SS.flush, self)
+end
+
+-- the field's bottom screen: the PokeNav Plus's place -- where you are, the
+-- time, and the party
+function Host:_drawPokeNav(w, h)
+  local g = love.graphics
+  local Text = require("oras.ui.Text")
+  g.setColor(0.13, 0.30, 0.52, 1); g.rectangle("fill", 0, 0, w, h)
+  g.setColor(0.18, 0.42, 0.70, 1); g.rectangle("fill", 0, 0, w, 26)
+  local f = self.field
+  Text.print("PokéNav Plus", 8, 5, 15, Text.WHITE)
+  Text.print(os.date("%H:%M"), 0, 5, 15, Text.WHITE, w - 8, "right")
+  if f and f.zone then Text.print(f:zoneName(f.zone), 8, 32, 14, { 0.85, 0.92, 1, 1 }) end
+  for i, mon in ipairs(self.party or {}) do
+    local x, y = 8 + ((i - 1) % 2) * 124, 54 + math.floor((i - 1) / 2) * 44
+    Text.panel(x, y, 116, 38, 0.6)
+    local sp = self.data.pokemon[mon.species]
+    Text.print(sp and sp.name or "?", x + 6, y + 3, 12, Text.WHITE)
+    Text.print("Lv. " .. mon.level, x, y + 3, 11, Text.WHITE, 110, "right")
+    Text.hp(x + 6, y + 22, 104, 7, mon.hp / mon.stats.hp)
+  end
+  if #(self.party or {}) == 0 then Text.print("No Pokémon yet.", 8, 60, 14, Text.WHITE) end
+end
+
+-- the top screen's 2D: loading / error, the place name, the talk window,
+-- choices, toasts (and the battle's HUD in a battle)
+function Host:_drawTop(w, h, Text)
+  local g = love.graphics
+  if self.battleView and not self.error then
+    local okH, errH = pcall(self.battleView.drawHud, self.battleView, w, h, self.font, self.small)
+    if not okH then self:_fail("battle hud", errH) end
+    return
+  end
+  local ox, oy, s = Text.top(w, h)
   local f = self.field
   if self.error then
-    box(g, 20, 20, w - 40, h - 40)
-    g.printf(self.error .. "\n\nPress A or Escape to go back to the launcher.", 36, 36, w - 72)
+    Text.window(20, 20, w - 40, h - 40)
+    Text.print(self.error .. "\n\nPress A or Escape to go back to the launcher.", 36, 36, 18, Text.INK, w - 72)
     return
   end
   if self.status then
-    box(g, w / 2 - 220, h / 2 - 40, 440, 80)
-    g.printf(self.status, w / 2 - 200, h / 2 - 28, 400, "center")
+    Text.window(w / 2 - 220, h / 2 - 40, 440, 80)
+    Text.print(self.status, w / 2 - 200, h / 2 - 26, 18, Text.INK, 400, "center")
     if self.progress then
-      g.setColor(1, 1, 1, 0.3); g.rectangle("fill", w / 2 - 200, h / 2 + 10, 400, 10)
-      g.setColor(1, 1, 1, 1); g.rectangle("fill", w / 2 - 200, h / 2 + 10, 400 * self.progress, 10)
+      g.setColor(0.8, 0.8, 0.82, 1); g.rectangle("fill", w / 2 - 200, h / 2 + 10, 400, 8, 4, 4)
+      g.setColor(0.3, 0.6, 0.95, 1); g.rectangle("fill", w / 2 - 200, h / 2 + 10, 400 * self.progress, 8, 4, 4)
+      g.setColor(1, 1, 1, 1)
     end
     return
   end
-  if f and f.mat then
-    local name = f:zoneName(f.zone)
-    box(g, 12, 12, self.font:getWidth(name) + 24, 32)
-    g.print(name, 24, 18)
+  if not (f and f.mat) then return end
+  -- debug lines (F1)
+  if self.showDebug then
     g.setFont(self.small)
     local p = require("oras.gfx.Terrain").perm(f.mat, f.gx, f.gz) or 0
-    local info = ("zone %d  matrix %d  tile %d,%d  perm %08X"):format(f.zone or -1, f.mat.id, f.gx, f.gz, p)
-    local help = "Move: arrows / D-pad   Run: B   Talk: A   Camera: V / SELECT (Q / E turn)   Ghost: R / Tab   Debug: F12   Back: Esc"
-    box(g, 12, h - 76, math.max(self.small:getWidth(info), self.small:getWidth(help),
-      self.small:getWidth(f.blocked or "")) + 24, 64)
-    g.print(info, 24, h - 70)
-    g.print(f.blocked or "", 24, h - 52)
-    g.print(help, 24, h - 34)
-    g.setFont(self.font)
-    if self.toastT then
-      box(g, w / 2 - 160, 60, 320, 36)
-      g.printf(self.toast, w / 2 - 150, 68, 300, "center")
-    end
-    local msg = f.events and f.events.text or f.message
-    if msg then
-      box(g, 40, h - 170, w - 80, 100)
-      g.printf(msg, 60, h - 155, w - 120)
-    end
-    -- a script's Yes / No or menu: a list above the box's right end
-    local choice = f.events and f.events.choice
-    if choice and not choice.done then
-      local lh = self.font:getHeight() + 6
-      local cw = 0
-      for _, o in ipairs(choice.options) do cw = math.max(cw, self.font:getWidth(o[1])) end
-      cw = cw + 56
-      local ch = #choice.options * lh + 16
-      local cx, cy = w - 40 - cw, h - 178 - ch
-      box(g, cx, cy, cw, ch)
-      for i, o in ipairs(choice.options) do
-        g.print((i == choice.cursor and "> " or "  ") .. o[1], cx + 16, cy + 8 + (i - 1) * lh)
-      end
+    local info = ("zone %d  matrix %d  tile %d,%d  perm %08X  %s"):format(f.zone or -1, f.mat.id, f.gx, f.gz, p, f.blocked or "")
+    local help = "Run: B   Talk: A   Menu: START   Camera: V / SELECT (Q / E turn)   Bottom screen: H   Ghost: R / Tab   Debug: F12   New story: F5   Back: Esc"
+    g.setColor(0, 0, 0, 0.6); g.rectangle("fill", 8, h - 48, math.max(self.small:getWidth(info), self.small:getWidth(help)) + 16, 42, 6, 6)
+    g.setColor(1, 1, 1, 1)
+    g.print(info, 16, h - 44); g.print(help, 16, h - 26)
+  end
+  if self.toastT then
+    local tw = Text.width(self.toast, 15 * s) + 28 * s
+    Text.panel(w / 2 - tw / 2, oy + 10 * s, tw, 26 * s, s)
+    Text.print(self.toast, w / 2 - tw / 2, oy + 15 * s, 15 * s, Text.WHITE, tw, "center")
+  end
+  local msg = self:typed(f.events and f.events.text or f.message)
+  if msg then Text.message(msg, w, h) end
+  -- a script's Yes / No or menu: a list above the window's right end
+  local choice = f.events and f.events.choice
+  local Ui = require("oras.ui.Ui")
+  -- Yes / No goes to the bottom screen's buttons when it is shown (as in
+  -- the game); other menus use the game's list window on the top screen
+  if choice and not choice.done and self.bottomOn and #choice.options == 2 and Ui.get("yesno") then
+    choice = nil
+  end
+  if choice and not choice.done and Ui.list(choice.options, choice.cursor, w, h) then
+    choice = nil
+  end
+  if choice and not choice.done then
+    local size = 15 * s
+    local cw = 0
+    for _, o in ipairs(choice.options) do cw = math.max(cw, Text.width(o[1], size)) end
+    cw = cw + 40 * s
+    local lh = 24 * s
+    local ch = #choice.options * lh + 12 * s
+    local cx, cy = ox + 392 * s - cw, oy + 172 * s - ch
+    Text.panel(cx, cy, cw, ch, s)
+    for i, o in ipairs(choice.options) do
+      local ry = cy + 6 * s + (i - 1) * lh
+      Text.row(cx + 6 * s, ry, cw - 12 * s, lh - 2 * s, i == choice.cursor, s)
+      Text.print(o[1], cx + 18 * s, ry + 3 * s, size, Text.WHITE)
     end
   end
 end
@@ -746,6 +1160,16 @@ end
 function Host:keypressed(key)
   if key == "escape" then return self:quit() end
   if key == "f12" then return pcall(self.debugDump, self) end
+  if key == "f1" then self.showDebug = not self.showDebug return end
+  -- H: show / hide the bottom screen (2ND SCREEN = SWAP / CORNER), as L
+  -- does on the Gen 4 / Gen 5 ports
+  if key == "h" then pcall(require("src.ui.SecondScreen").toggle, self) return end
+  -- F5: start the story over (the saved progress is replaced)
+  if key == "f5" and self.field and self.field.events then
+    pcall(self.newStory, self)
+    self.toast, self.toastT = "New story", 2.5
+    return
+  end
   if key == "v" then return self:cycleCamera() end
   if (key == "q" or key == "e") and self:_freeCam() then
     self.camYawGoal = (self.camYawGoal or self.camYaw or 0) + (key == "q" and 1 or -1) * math.pi / 2
@@ -755,6 +1179,32 @@ function Host:keypressed(key)
   Input:keypressed(key)
 end
 function Host:keyreleased(key) Input:keyreleased(key) end
+
+-- TOUCH: a tap (mouse click or touch) on the bottom screen, in its own
+-- 256 x 192 space (SecondScreen.toLocal: SWAP / CORNER / TOP-BOTTOM /
+-- SIDE BY SIDE in the window, DEVICE through injectTouch); the update loop
+-- hands one per tick to the menus and script choices
+function Host:_tap(x, y)
+  if not self.bottomOn then return end
+  local ok, lx, ly = pcall(require("src.ui.SecondScreen").toLocal, self, x, y)
+  if not (ok and lx) then return end
+  self.taps = self.taps or {}
+  if #self.taps < 4 then self.taps[#self.taps + 1] = { lx, ly } end
+end
+
+function Host:mousepressed(x, y, button, istouch)
+  if button == 1 and not istouch then self:_tap(x, y) end
+end
+
+function Host:touchpressed(id, x, y) self:_tap(x, y) end
+
+-- a tap on the Yes / No buttons of the bottom screen -> option index
+function Host:_tapChoice(tap)
+  local f = self.field
+  local c = f and f.events and f.events.choice
+  if not c or c.done or #c.options ~= 2 then return nil end
+  return require("oras.ui.Ui").hitYesNo(tap[1], tap[2])
+end
 function Host:gamepadpressed(j, b)
   if b == "guide" then return self:quit() end
   Input:gamepadpressed(j, b)

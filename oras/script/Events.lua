@@ -28,6 +28,7 @@ E.__index = E
 E.STUCK = 90                -- frames an event may wait with nothing on screen
 E.STEPS = 200000            -- VM steps per resume
 E.POLL_DONE = 20            -- idle frames before an unnamed poll counts as done
+E.STUCK_WAIT = 900          -- frames of plain wait(1) pauses (no poll) before giving up
 
 -- hash -> name. Work ids: 0x4000.. saved (flags / story progress), 0x8000..
 -- temporary (0x8011 = the person being talked to, 0x8016 = "talking").
@@ -67,6 +68,10 @@ E.NAMES = {
   ["B25ED5E2"] = "playerVar",     -- (1, slot, 0) the player's name
   ["2654DE74"] = "itemVar",       -- (slot, item, count)
   ["B5F607FA"] = "pocketVar",     -- (slot, pocket)
+  -- (slot, ?, digits, what): the room clock's "hour hand was set to {VAR1}
+  -- and the minute hand to {VAR2}" passes (0, 0, 2, 0) and (1, 0, 2, 2):
+  -- what 0 = hour, 2 = minute. ORAS reads the 3DS clock: here the PC's.
+  ["6089524B"] = "timeVar",
   -- CHOICES: the pick goes to work 0x8010 (E.ANSWER), the script reads it
   -- after its poll says done. Yes / No: 1 = Yes, 0 = No (the fossils:
   -- 1 takes it, 0 "left the Root Fossil alone"). Menus: menuBegin(x, y,
@@ -80,6 +85,74 @@ E.NAMES = {
 }
 
 E.ANSWER = 0x8010
+
+-- SCREENS A SCRIPT WAITS ON (step 7): the native pauses the script (like
+-- callEvent) and sets self.app; the runtime shows the screen and calls
+-- appDone, and the script carries on from the native.
+--   starterPick(1, 1)  Birch's bag (Route 101 person 0, an item model,
+--                  event 4): the pick goes to work 0x4030 (0 / 1 / 2) --
+--                  the script reads it right after
+--   firstBattle(pick, 1)  the Poochyena that jumped Birch, fought with the
+--                  starter just picked; Birch's "Whew... You saved my
+--                  hide" follows. Only Route 101 is known to call it with
+--                  1 (another event passes 0): read only there for now.
+--   wildBattle(1, species, form, 5, 0, x, y, setup)  a DexNav hidden
+--                  Pokemon: the rival's lesson on Route 101 (event 9,
+--                  Poochyena 261, "There's a tail sticking out!") and Route
+--                  102's (263 / Ralts / 283). The 4th argument is read as
+--                  the level (unconfirmed).
+-- (AFF52EF1, first taken for the bag, is part of the DexNav lesson.)
+-- ITEMS: addItem(item, count) -- Oldale's Potion (17, 1); 8D631FFE the
+-- same with another presentation (both seen giving key items / TMs);
+-- itemCount(item) answers how many the bag holds (scripts branch on it)
+E.NAMES["8D5E8E31"] = "addItem"
+E.NAMES["8D631FFE"] = "addItem"
+E.NAMES["BF3BFFDD"] = "itemCount"
+E.NAMES["43C27227"] = "starterPick"
+E.NAMES["1B0B8B06"] = "firstBattle"
+E.NAMES["AE0E6742"] = "wildBattle"
+E.STARTER_WORK = 0x4030
+E.STARTERS = { [0] = 252, 255, 258 }   -- Treecko, Torchic, Mudkip
+E.STARTER_LEVEL = 5
+E.FIRST_BATTLE = { zone = 23, species = 261, level = 2 }   -- Poochyena Lv. 2
+
+-- the bag's pick as a list (also used to repair a story saved past the
+-- bag with no starter: the first build missed the bag's native)
+function E:openStarterPick(after)
+  local opts = {}
+  for i = 0, 2 do
+    local sp = E.STARTERS[i]
+    opts[#opts + 1] = { (self.opts.speciesName and self.opts.speciesName(sp)) or ("#" .. sp), i }
+  end
+  self.app = { kind = "starter" }
+  self.lastText = "Choose a Pokemon from Professor Birch's Bag!"
+  self:openChoice(opts, 0, nil)
+  self.choice.onDone = function(i)
+    i = i or 0
+    self.works[E.STARTER_WORK] = i
+    if self.opts.giveMon then self.opts.giveMon(E.STARTERS[i], E.STARTER_LEVEL) end
+    self.app = nil
+    if after then after(i) end
+  end
+end
+
+function E:appDone(result)
+  self.app = nil
+  self.lastBattle = result
+end
+
+-- SHARED EVENTS: event numbers a zone's main does not switch on (people
+-- 10591, triggers 10600 in the player's house, new game 9600) live in the
+-- shared field scripts a/0/2/9 (85 files, each its own set). Zone mains
+-- also hand off with callEvent(n) (zone 6 events 1-5 -> 9880-9884).
+E.SHARED = "a/0/2/9"
+E.NAMES["74D78DAD"] = "callEvent"     -- (event) run it, then come back
+-- a shared file's lines: the zone's bank when it has the line (Littleroot's
+-- arrival 9880, member 78, speaks from bank 66), else story bank
+-- SHARED_TEXT_BASE + member (member 47, the player's / rival's houses ->
+-- 253; the house zones' own banks hold blanks for those lines)
+E.SHARED_TEXT_BASE = 206
+E.NAMES["21D6FFB6"] = "warp"          -- (zone, x, ?, y, ?) "H-help me!" -> Route 101 100,154
 
 -- message(line, 0, speaker, box, 0, bank): a non-zero 6th arg reads the line
 -- from a shared bank -- 170 = story member 260, the "obtained / put in the
@@ -109,7 +182,11 @@ function E.new(opts)
   return self
 end
 
-function E:busy() return self.vm ~= nil or self.pages ~= nil or next(self.moves) ~= nil end
+-- (a pick or a battle opened with no script running -- the bag repair --
+-- counts too)
+function E:busy()
+  return self.vm ~= nil or self.pages ~= nil or self.choice ~= nil or self.app ~= nil or next(self.moves) ~= nil
+end
 
 -- open a choice list over the last message: options = { {text, value} }
 function E:openChoice(options, cursor, cancel)
@@ -176,12 +253,20 @@ function E:resolve(s)
     return (slot == "255" and p.female) and b or a
   end)
   s = s:gsub("{PLURAL %d+ ([^|}]*)|([^}]*)}", "%2")
+  -- numbers: {CMD 02xx slot} (0-based slot, the clock's hour / minute)
+  s = s:gsub("{CMD 02%x%x (%d+)[^}]*}", function(slot)
+    return vars[tonumber(slot) + 1] or "..."
+  end)
   s = s:gsub("{CMD [^}]*}", ""):gsub("  +", " ")
   return s
 end
 
-function E:showLine(line, shared)
+function E:showLine(line, shared, vm)
   local text = self.lines and self.lines[line]
+  if (text == nil or text == "") and vm and vm.sharedMember and self.opts.lines then
+    local own = self.opts.lines(E.SHARED_TEXT_BASE + vm.sharedMember)
+    if own and own[line] and own[line] ~= "" then text = own[line] end
+  end
   local bank = shared and E.SHARED_BANKS[shared]
   if bank and self.opts.lines then
     local other = self.opts.lines(bank)
@@ -204,14 +289,16 @@ function E:showLine(line, shared)
   self.shown = (self.shown or 0) + 1
 end
 
-function E:native(idx, args)
-  local nat = self.h.natives[idx + 1]
+function E:native(idx, args, vm)
+  local h = vm and vm.h or self.h
+  local nat = h.natives[idx + 1]
   local hash = ("%08X"):format(nat and nat.hash or 0)
   local name = E.NAMES[hash]
+  if name ~= "wait" then self.polled = true end
   if name == "wait" then self.sleepFor = math.max(1, args[1] or 1); return 0
   elseif name == "getWork" then return self.works[args[1]] or 0
   elseif name == "setWork" then self.works[args[1]] = args[2] or 0; return 0
-  elseif name == "message" then self:showLine(args[1], args[6]); return 0
+  elseif name == "message" then self:showLine(args[1], args[6], vm); return 0
   elseif name == "messageDone" then return self.pages and 0 or 1
   elseif name == "messageClose" then self.pages, self.text = nil, nil; return 0
   elseif name == "setFlag" then self.flags[args[1]] = true; return 0
@@ -247,6 +334,11 @@ function E:native(idx, args)
   elseif name == "itemVar" then
     local item = self.opts.names and self.opts.names("item", args[2])
     self.vars[(args[1] or 0) + 1] = item or ("item " .. tostring(args[2])); return 0
+  elseif name == "timeVar" then
+    local t = os.date("*t")
+    local v = (args[4] == 2) and t.min or (args[4] == 1 and t.sec) or t.hour
+    self.vars[(args[1] or 0) + 1] = (args[4] == 2) and ("%02d"):format(v) or tostring(v)
+    return 0
   elseif name == "pocketVar" then
     self.vars[(args[1] or 0) + 1] = E.POCKETS[args[2] or 0] or "Items"; return 0
   elseif name == "yesNo" then
@@ -271,6 +363,35 @@ function E:native(idx, args)
       -- B on a cancellable menu takes the last option (the shops' "Quit")
       self:openChoice(opts, m.cursor, m.cancel ~= 0 and #opts or nil)
     end)
+  elseif name == "callEvent" then
+    if vm then self.pendingCall, vm.yieldNow = args[1], true end
+    return 0
+  elseif name == "warp" then
+    self.warpTo = { zone = args[1], x = args[2], y = args[4] }
+    return 0
+  elseif name == "addItem" then
+    if self.opts.addItem then self.opts.addItem(args[1], args[2] or 1) end
+    return 1
+  elseif name == "itemCount" then
+    return self.opts.itemCount and self.opts.itemCount(args[1]) or 0
+  elseif name == "starterPick" then
+    self:openStarterPick()
+    if vm then vm.yieldNow = true end
+    return 0
+  elseif name == "firstBattle" then
+    local fb = E.FIRST_BATTLE
+    if self.zone == fb.zone and args[2] == 1 then
+      self.app = { kind = "battle" }
+      self.battleRequest = { species = fb.species, form = 0, level = fb.level, noRun = true, scripted = true }
+      if vm then vm.yieldNow = true end
+    end
+    return 0
+  elseif name == "wildBattle" then
+    self.app = { kind = "battle" }
+    self.battleRequest = { species = args[2], form = args[3] or 0, level = math.max(1, args[4] or 5),
+                           noRun = true, scripted = true }
+    if vm then vm.yieldNow = true end
+    return 0
   elseif name == "waitDone" then return 1
   elseif name then return 0
   end
@@ -290,14 +411,139 @@ function E:talk(zoneId, bank, script, person)
   self.vars, self.queue, self.moves, self.placements = {}, nil, {}, {}
   self.choice, self.menu, self.lastText = nil, nil, nil
   self.works[0x8011] = person and person.id or 0
-  self.vm = Vm.new(h, function(idx, args) return self:native(idx, args) end)
+  self.stack, self.pendingCall, self.warpTo = {}, nil, nil
+  self.vm = self:_start(script)
+  if not self.vm then return false end
   return self:_after(self.vm:event(script, E.STEPS))
 end
 
+-- the main switch's case values of a parsed file (cached on it)
+local function cases(h, vm)
+  if h.cases then return h.cases end
+  h.cases = {}
+  local c = h.cip / 4
+  for _, ins in ipairs(vm.list) do
+    if ins.at >= c and ins.name == "CASETBL" then
+      for i = 0, ins.cases - 1 do h.cases[ins.args[3 + 2 * i]] = true end
+      break
+    end
+  end
+  return h.cases
+end
+
+-- event -> shared file member, built on first use (85 small parses)
+function E:sharedMember(event)
+  if not self.sharedMap then
+    self.sharedMap, self.sharedH = {}, {}
+    local count = self.opts.sharedCount and self.opts.sharedCount() or 0
+    for m = 0, count - 1 do
+      local ok, h = pcall(A.parse, self.opts.shared(m))
+      if ok and h then
+        local okv, vm = pcall(Vm.new, h)
+        if okv then
+          self.sharedH[m] = h
+          for v in pairs(cases(h, vm)) do
+            if v >= 0 and self.sharedMap[v] == nil then self.sharedMap[v] = m end
+          end
+        end
+      end
+    end
+  end
+  local m = self.sharedMap[event]
+  return m, m and self.sharedH[m]
+end
+
+-- SCENES: a zone script's data section lists (event, work, value) triples
+-- ending in -1 -- the zone runs `event` when it is entered (and while the
+-- player stands in it) with `work` == `value`. Littleroot: 1 when 0x4082 = 0
+-- (a new game: the moving-truck arrival), 2 / 5 / 3 / 4 at 0x4070 = 3 / 7 /
+-- 9 / 11, 6-8 at 0x40F7 = 1 / 4 / 7; the player's house: 1 at 0x4082 = 1.
+-- Found as the longest run of triples whose events are the main's cases
+-- and whose works are saved story works (0x4000..), followed by -1.
+function E:scenes(zoneId)
+  self.sceneCache = self.sceneCache or {}
+  if self.sceneCache[zoneId] then return self.sceneCache[zoneId] end
+  local out = {}
+  local h = self:parsed(zoneId)
+  if h then
+    local okv, vm = pcall(Vm.new, h)
+    local cs = okv and cases(h, vm) or {}
+    local d = {}
+    for i = h.codeCells + 1, h.codeCells + (h.dataCells or 0) do d[#d + 1] = h.cells[i] end
+    local best = {}
+    local i = 1
+    while i <= #d do
+      local run, j = {}, i
+      while j + 2 <= #d and d[j] > 0 and cs[d[j]] and d[j + 1] >= 0x4000 and d[j + 1] < 0x8000
+        and d[j + 2] >= 0 and d[j + 2] < 0x10000 do
+        run[#run + 1] = { event = d[j], work = d[j + 1], value = d[j + 2] }
+        j = j + 3
+      end
+      if #run > 0 and d[j] == -1 and #run > #best then best = run end
+      i = (#run > 0) and j or (i + 1)
+    end
+    out = best
+  end
+  self.sceneCache[zoneId] = out
+  return out
+end
+
+-- the first scene of the zone whose work holds its value
+function E:sceneFor(zoneId)
+  for _, sc in ipairs(self:scenes(zoneId)) do
+    if (self.works[sc.work] or 0) == sc.value then return sc end
+  end
+  return nil
+end
+
+-- story state to save / load (saved works 0x4000.. and flags)
+function E:story()
+  local works, flags = {}, {}
+  for k, v in pairs(self.works) do if k >= 0x4000 and k < 0x8000 and v ~= 0 then works[k] = v end end
+  for k in pairs(self.flags) do flags[#flags + 1] = k end
+  table.sort(flags)
+  return { works = works, flags = flags }
+end
+
+function E:setStory(st)
+  self.works, self.flags = {}, {}
+  for k, v in pairs(st and st.works or {}) do self.works[tonumber(k)] = v end
+  for _, f in ipairs(st and st.flags or {}) do self.flags[f] = true end
+end
+
+-- a VM for `event`: the zone's own main if it switches on it, else the
+-- shared file that does (nil when neither has it)
+function E:_start(event)
+  local fn = function(idx, args, vm) return self:native(idx, args, vm) end
+  local zv = Vm.new(self.h, fn)
+  if cases(self.h, zv)[event] or not self.opts.shared then return zv end
+  local m, h = self:sharedMember(event)
+  if not h then return zv end
+  local v = Vm.new(h, fn)
+  v.sharedMember = m
+  return v
+end
+
 function E:_after(r, why)
+  -- a callEvent paused this VM: run the called event, come back after
+  if why == "sleep" and self.pendingCall then
+    local event = self.pendingCall
+    self.pendingCall = nil
+    local child = self:_start(event)
+    if child then
+      self.stack[#self.stack + 1] = self.vm
+      self.vm = child
+      return self:_after(child:event(event, E.STEPS))
+    end
+    return self:_after(self.vm:resume(E.STEPS))
+  end
   if why == "sleep" then return true end
   if r == nil then
     self.log[#self.log + 1] = ("event zone %d script %d stopped: %s"):format(self.zone, self.script, tostring(why))
+  end
+  if self.stack and #self.stack > 0 then
+    self.vm = table.remove(self.stack)
+    return self:_after(self.vm:resume(E.STEPS))
   end
   self.vm = nil
   -- a box still up when the event ends stays until A (busy() says so)
@@ -310,10 +556,21 @@ function E:update(dt, input)
     input = input or {}
     if input.upPressed then c.cursor = (c.cursor - 2) % #c.options + 1 end
     if input.downPressed then c.cursor = c.cursor % #c.options + 1 end
-    local pick = input.a and c.cursor or (input.b and c.cancel) or nil
+    -- input.pick: a tapped option (the bottom screen's Yes / No)
+    if input.pick and c.options[input.pick] then c.cursor = input.pick end
+    local pick = input.pick or (input.a and c.cursor) or (input.b and c.cancel) or nil
     if pick then c.done, c.value = true, c.options[pick][2] end
     if not c.done then self.idle = 0; return end
+    -- a screen's own pick (the starter bag): handled here, not polled
+    if c.onDone then
+      self.choice, self.text = nil, nil
+      c.onDone(c.value)
+      self.idle = 0
+      return
+    end
   end
+  -- a screen is up (the battle): the script waits for appDone
+  if self.app then self.idle = 0; return end
   if self.pages then
     if input and input.a then
       if self.page < #self.pages then
@@ -329,9 +586,14 @@ function E:update(dt, input)
   if self.sleepFor and self.sleepFor > 1 then self.sleepFor = self.sleepFor - 1; return end
   self.sleepFor = nil
   -- people walking (the field said so this frame) is not being stuck
-  if self.movesTicked then self.idle = 0 else self.idle = self.idle + 1 end
+  -- nor is a scripted pause: a resume that only called wait (house scene's
+  -- beat after the movers leave), up to STUCK_WAIT frames
+  self.waitFrames = self.onlyWaited and (self.waitFrames or 0) + 1 or 0
+  if self.movesTicked or (self.onlyWaited and self.waitFrames < E.STUCK_WAIT) then self.idle = 0
+  else self.idle = self.idle + 1 end
   self.movesTicked = nil
   if self.idle > E.STUCK then
+    self.stack = {}
     self.moves = {}
     local top, n = "-", 0
     for k, v in pairs(self.unknown) do if v > n then top, n = k, v end end
@@ -340,7 +602,9 @@ function E:update(dt, input)
     return
   end
   local before = self.shown
+  self.polled = false
   self:_after(self.vm:resume(E.STEPS))
+  self.onlyWaited = not self.polled
   if self.shown ~= before then self.idle = 0 end
 end
 

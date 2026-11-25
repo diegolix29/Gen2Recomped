@@ -31,7 +31,6 @@
 
 local Z = require("oras.data.Gen6Zones")
 local GARC = require("oras.ctr.GARC")
-local ML = require("oras.gfx.ModLib")
 
 local T = {}
 
@@ -61,7 +60,7 @@ end
 function T.areaIndex(rom)
   local st = state(rom)
   if st.areaNames then return st.areaNames end
-  local B, H = ML.require("BCH"), ML.require("H3D")
+  local B, H = require("oras.ctr.Bch"), require("oras.ctr.H3d")
   local names = {}
   for a = 0, st.ad.count - 1 do
     local parts, n = Z.unpack((st.ad:member(a)))
@@ -91,6 +90,11 @@ function T.permissions(p)
 end
 
 T.KIND_GRASS, T.KIND_WATER = 0x0C, 0x18
+-- TALL GRASS: the permission's top byte is 0x20 (0x20004004 on every
+-- Route 101 grass tile, under the enc_grass meshes); byte 2 is 0 there,
+-- so the kind test above never matched and no encounter rolled
+T.GRASS_TOP = 0x20
+function T.isGrass(v) return math.floor((v or 0) / 0x1000000) % 256 == T.GRASS_TOP end
 function T.solid(v) return v % 2 == 1 end
 function T.kind(v) return math.floor(v / 65536) % 256 end
 
@@ -98,7 +102,7 @@ function T.kind(v) return math.floor(v / 65536) % 256 end
 -- (the mod's ORASEffectModels.bakeModel, minus its textures: a terrain BCH
 -- names them and an area pack holds them)
 function T.model(raw)
-  local B, H = ML.require("BCH"), ML.require("H3D")
+  local B, H = require("oras.ctr.Bch"), require("oras.ctr.H3d")
   local h, why = B.header(raw)
   if not h then return nil, why end
   local d = B.relocate(raw, h)
@@ -109,26 +113,54 @@ function T.model(raw)
     for _, mesh in ipairs(model.meshes) do
       local mt = model.materials[mesh.materialIndex + 1]
       local tex = mt and mt.textures[1]
+      -- unit 0 can be a projection dummy with the real texture in unit 1
+      -- (Poke Mart rooms, t102fs0101: 10 of 13 meshes -- the room was
+      -- skipped and only the floor showed), like the field characters
+      local unit = 1
+      if tex == "projection_dummy" and mt.textures[2] and mt.textures[2] ~= "" then tex, unit = mt.textures[2], 2 end
       if tex and tex ~= "projection_dummy" and model.nodeVisible[mesh.nodeIndex] ~= false then
+        -- colour: the vertex colour only when the material's combiner reads
+        -- it (tall grass carries black vertex colours it never uses), times
+        -- the combiner's constant colour (oras/battle/Arena.lua's readers)
+        local Arena = require("oras.battle.Arena")
+        local regs = mt.paramsAt and Arena.fragmentRegs(d, h, mt.paramsAt) or {}
+        local useVc = Arena.usesVertexColor(regs)
+        local kc = Arena.constColor(regs) or { 1, 1, 1, 1 }
+        -- ...and a mesh whose "vertex colours" are not colours does not use
+        -- them either: the tall grass (enc_grass, materials blc00-blc70 in
+        -- the cell's second BCH) stores per-blade data there -- values 0 to
+        -- 48, alpha too -- so drawn as colour it was black, and the blades
+        -- whose alpha was 0 were cut out (only two rows showed)
+        if useVc ~= false then
+          for _, vx in ipairs(mesh.vertices) do
+            local c = vx.color
+            if c and ((c[1] or 0) > 1.01 or (c[2] or 0) > 1.01 or (c[3] or 0) > 1.01 or (c[4] or 0) > 1.01) then
+              useVc = false
+              break
+            end
+          end
+        end
         local bind = H.bindPose(model, mesh)
-        local u = mt.uvTransform
+        local u = unit > 1 and mt.units and mt.units[unit] and mt.units[unit].uvTransform or mt.uvTransform
         local t = u and H.uvMatrix(u.kind, u.sx, u.sy, u.rot, u.tx, u.ty) or nil
         local v, idx = {}, {}
         for i, b in ipairs(bind) do
           local vx = mesh.vertices[i]
           local p = b.position
-          local uv = vx.uv0 or { 0, 0 }
+          local uv = (unit > 1 and vx.uv1) or vx.uv0 or { 0, 0 }
           if t then uv = H.applyUV(t, { uv[1] or 0, uv[2] or 0 }) end
-          local c = vx.color or { 1, 1, 1, 1 }
+          local c = (useVc ~= false and vx.color) or { 1, 1, 1, 1 }
           v[#v + 1], v[#v + 2], v[#v + 3] = p[1], p[2], p[3]
           v[#v + 1], v[#v + 2] = uv[1] or 0, 1 - (uv[2] or 0)
-          for k = 1, 4 do v[#v + 1] = math.max(0, math.min(1, c[k] or 1)) end
+          for k = 1, 4 do v[#v + 1] = math.max(0, math.min(1, (c[k] or 1) * (k < 4 and kc[k] or 1))) end
         end
         for _, sm in ipairs(mesh.submeshes) do
           for _, ix in ipairs(sm.indices) do idx[#idx + 1] = ix + 1 end
         end
         if #idx >= 3 then
-          out.meshes[#out.meshes + 1] = { tex = tex, wrapU = mt.wrapU, wrapV = mt.wrapV, v = v, idx = idx,
+          local wu = unit > 1 and mt.units and mt.units[unit] and mt.units[unit].wrapU or mt.wrapU
+          local wv = unit > 1 and mt.units and mt.units[unit] and mt.units[unit].wrapV or mt.wrapV
+          out.meshes[#out.meshes + 1] = { tex = tex, wrapU = wu, wrapV = wv, v = v, idx = idx,
                                           node = model.nodeNames and model.nodeNames[mesh.nodeIndex] }
           out.names[tex] = true
         end
@@ -141,6 +173,7 @@ end
 -- Ground height under every tile's centre: the highest upward-facing
 -- triangle there (bridges over water, not roofs: buildings and trees are
 -- solid tiles anyway). nil where no triangle covers the tile.
+T.CLEARANCE = 30     -- units: a surface this far above the floor is overhead
 function T.heights(model)
   local N, S = T.CELL_TILES, T.TILE
   local hgt = {}
@@ -173,13 +206,27 @@ function T.heights(model)
               if l1 >= -1e-4 and l2 >= -1e-4 and l3 >= -1e-4 then
                 local y = l1 * ay + l2 * by + l3 * cy
                 local i = tz * N + tx + 1
-                if not hgt[i] or y > hgt[i] then hgt[i] = y end
+                local list = hgt[i] or {}
+                hgt[i] = list
+                list[#list + 1] = y
               end
             end
           end
         end
       end
     end
+  end
+  -- the FLOOR, not the top: from the lowest surface climb through steps
+  -- smaller than a body (T.CLEARANCE) and stop under anything higher -- a
+  -- roof edge or awning over a door tile (leaving Birch's lab put the
+  -- player on the roof when the top surface was taken)
+  for i, list in pairs(hgt) do
+    table.sort(list)
+    local y = list[1]
+    for k = 2, #list do
+      if list[k] - y <= T.CLEARANCE then y = list[k] else break end
+    end
+    hgt[i] = y
   end
   return hgt
 end
@@ -427,7 +474,7 @@ end
 function T.textures(rom, names)
   local st = state(rom)
   local index = T.areaIndex(rom)
-  local B, H, PICA = ML.require("BCH"), ML.require("H3D"), ML.require("PICA")
+  local B, H, PICA = require("oras.ctr.Bch"), require("oras.ctr.H3d"), require("oras.ctr.Pica")
   local score = {}
   for name in pairs(names) do
     for a in pairs(index[name] or {}) do score[a] = (score[a] or 0) + 1 end

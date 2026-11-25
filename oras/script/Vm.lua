@@ -194,6 +194,9 @@ function V:run(entry, limit)
       self.trace[#self.trace + 1] = { native = idx, args = args, at = cip }
       self.pri = wrap(r)
       if n == "SYSREQ_N" then self.stk = self.stk + nb end
+      -- a native that starts another script (Events: call a shared event)
+      -- pauses this one right after the call, like a sleep
+      if self.yieldNow then self.yieldNow = nil; self.sleeping = nextc; return self.pri, "sleep" end
     -- ---------------------------------------------------------- jumps
     elseif n == "JUMP" then jump = cip + a1 / 4
     elseif n == "JZER" then if self.pri == 0 then jump = cip + a1 / 4 end

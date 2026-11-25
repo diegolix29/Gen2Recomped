@@ -1,0 +1,425 @@
+-- ORAS LAYOUTS: draws the game's own 2D UI screens -- the BCLYT layouts and
+-- BCLIM images of the UI packs (oras/ctr/Darc.lua, Clyt.lua, Clim.lua) --
+-- the way the NintendoWare CTR layout runtime does, in LOVE:
+--
+--   * panes form a tree; a pane's translate is relative to its parent's,
+--     then rotate (z) and scale; its rectangle sits on the translate point
+--     by its origin (left / center / right, top / center / bottom); layout
+--     space is y-up with (0, 0) at the screen centre (lyt1 drawFromCenter)
+--   * hidden panes hide their children; alpha multiplies down the tree from
+--     a parent flagged "influenced alpha"
+--   * pictures: 4 vertex colours x texture 0 (UV set 1 through texture
+--     matrix 1), wrap / clamp from the material
+--   * windows: content inside, frames around it -- 1 frame = the top-left
+--     corner mirrored to the other three corners, each corner quad stretched
+--     along one side by clamping its edge texel ("around" windows); 4 frames
+--     = own texture per corner, same stretch; 8 frames = 4 corners + 4 edges
+--   * text boxes: the game font (oras/text/Cfnt.lua via oras/ui/Text.lua);
+--     the layout's own strings are placeholders, so a text pane draws only
+--     when the caller gives it text (opts.text[pane]), or its own text with
+--     opts.ownText
+--
+--   local lay = Layout.load(rom, "a/0/9/4", 0, "message_win")
+--   lay:draw(x, y, scale, { text = { ["28"] = "Hello" }, visible = { d = true } })
+--   lay:rect("pane") -> x0, y0, x1, y1 from the last draw (touch)
+--
+-- opts: text[pane] = string, visible[pane] = bool, alpha[pane], colour[pane]
+-- (text), size[pane] = {w, h}, pos[pane] = {tx, ty} (its own translate),
+-- at[pane] = {x, y} (its top-left on the layout canvas, y down -- how game
+-- code places windows and rows), scale[pane] = {sx, sy} (bars the game
+-- scales by code), picture[pane] = Image, ownText,
+-- anims = { {lay:anim("menu_bar_menu_open"), frame}, ... } (BCLAN poses,
+-- applied in order; the per-pane opts above win over them)
+--
+-- BCLAN: pane SRT / size (CLPA), visibility (CLVI), vertex colours and
+-- pane alpha (CLVC) are applied; material colours, texture SRT and texture
+-- patterns are not yet.  TEV stages and blend modes beyond alpha are not
+-- drawn.
+--
+-- Rectangles (lay:rect, lay:hit) and opts.at are in the CALLER's space,
+-- the coordinates `draw` was called in (e.g. the 256 x 192 bottom screen),
+-- whatever transform the caller sits under (SecondScreen's translate and
+-- scale in window modes, its canvas in DEVICE mode).
+
+local Darc = require("oras.ctr.Darc")
+local Clyt = require("oras.ctr.Clyt")
+local Clim = require("oras.ctr.Clim")
+local Clan = require("oras.ctr.Clan")
+local Text = require("oras.ui.Text")
+
+local Layout = {}
+Layout.__index = Layout
+
+-- layout v = 0 is the image's top row as Clim decodes it
+Layout.FLIP_V = false
+
+local WRAP = { [0] = "clamp", "repeat", "mirroredrepeat" }
+
+function Layout.load(rom, path, member, name)
+  local pack, err = Darc.load(rom, path, member or 0)
+  if not pack then return nil, err end
+  local bytes = pack.files[name .. ".bclyt"] or pack.files[name]
+  if not bytes then return nil, "no layout " .. tostring(name) .. " in " .. path end
+  local lyt, err2 = Clyt.parse(bytes)
+  if not lyt then return nil, err2 end
+  return setmetatable({ pack = pack, lyt = lyt, name = name, images = {}, rects = {} }, Layout)
+end
+
+-- a BCLAN of the layout's pack by name ("menu_bar_menu_open"), parsed once
+function Layout:anim(name)
+  local pack = self.pack
+  pack.anims = pack.anims or {}
+  local hit = pack.anims[name]
+  if hit ~= nil then return hit or nil end
+  local bytes = pack.files[name .. ".bclan"] or pack.files[name]
+  local ok, an = false, nil
+  if bytes then ok, an = pcall(Clan.parse, bytes) end
+  pack.anims[name] = (ok and an) or false
+  return (ok and an) or nil
+end
+
+-- a pane's posed values from opts.anims: { tx, ty, rz, sx, sy, w, h, vis,
+-- alpha, colours = { [corner] = { r, g, b, a } } } or nil
+local CLPA = { [0] = "tx", "ty", "tz", "rx", "ry", "rz", "sx", "sy", "w", "h" }
+local function posed(opts, name)
+  local list = opts.anims
+  if not list then return nil end
+  local out
+  for _, a in ipairs(list) do
+    local an, frame = a[1], a[2] or 0
+    local e = an and an.panes[name]
+    if e then
+      out = out or {}
+      for _, cv in pairs(e.CLPA or {}) do
+        local k = CLPA[cv.target]
+        if k then out[k] = Clan.sample(cv, frame) end
+      end
+      for _, cv in pairs(e.CLVI or {}) do out.vis = (Clan.sample(cv, frame) or 1) ~= 0 end
+      for _, cv in pairs(e.CLVC or {}) do
+        local v = Clan.sample(cv, frame)
+        if v then
+          if cv.target == 16 then
+            out.alpha = v / 255
+          elseif cv.target < 16 then
+            out.colours = out.colours or {}
+            local corner, ch = math.floor(cv.target / 4) + 1, cv.target % 4 + 1
+            out.colours[corner] = out.colours[corner] or {}
+            out.colours[corner][ch] = v / 255
+          end
+        end
+      end
+    end
+  end
+  return out
+end
+
+-- the pack's image by file name, decoded once (shared by every layout of
+-- the pack)
+function Layout.packImage(pack, file)
+  pack.decoded = pack.decoded or {}
+  local hit = pack.decoded[file]
+  if hit ~= nil then return hit or nil end
+  local bytes = pack.files[file]
+  local ok, info = false, nil
+  if bytes then ok, info = pcall(Clim.decode, bytes) end
+  pack.decoded[file] = (ok and info) or false
+  return (ok and info) or nil
+end
+
+function Layout:texture(index)
+  local file = self.lyt.textures[index]
+  return file and Layout.packImage(self.pack, file)
+end
+
+-- texture of a material (map 1) + its UV transform
+function Layout:materialTexture(mi)
+  local mt = self.lyt.materials[mi]
+  if not mt then return nil end
+  local map = mt.maps[1]
+  if not map then return nil, mt end
+  local tex = self:texture(map.texture)
+  if tex then tex.image:setWrap(WRAP[map.wrapS] or "clamp", WRAP[map.wrapT] or "clamp") end
+  return tex, mt
+end
+
+local function uvXform(mt, u, v)
+  local m = mt and mt.matrices[1]
+  if m then
+    u, v = u * m.sx + m.tx, v * m.sy + m.ty
+    if m.rotate ~= 0 then
+      local r = math.rad(m.rotate)
+      local cu, cv = u - 0.5, v - 0.5
+      u = cu * math.cos(r) - cv * math.sin(r) + 0.5
+      v = cu * math.sin(r) + cv * math.cos(r) + 0.5
+    end
+  end
+  if Layout.FLIP_V then v = 1 - v end
+  return u, v
+end
+
+-- one textured quad in y-up pane space: corners TL TR BL BR as {x, y},
+-- uvs {u, v} each, colours RGBA each
+local quadMesh
+local function quad(image, mt, pts, uvs, cols, alpha)
+  quadMesh = quadMesh or love.graphics.newMesh(4, "strip", "stream")
+  for i = 1, 4 do
+    local c = cols and cols[i] or { 1, 1, 1, 1 }
+    local u, v = uvXform(mt, uvs[i][1], uvs[i][2])
+    quadMesh:setVertex(i, pts[i][1], pts[i][2], u, v, c[1], c[2], c[3], (c[4] or 1) * alpha)
+  end
+  quadMesh:setTexture(image)
+  love.graphics.draw(quadMesh)
+end
+
+local WHITE4 = { { 1, 1, 1, 1 }, { 1, 1, 1, 1 }, { 1, 1, 1, 1 }, { 1, 1, 1, 1 } }
+
+-- a box from x0 (left) to x1, y0 (top, y-up) down to y1, uv box u0 v0 .. u1 v1
+local function box(image, mt, x0, y0, x1, y1, uvb, cols, alpha)
+  local u0, v0, u1, v1 = uvb[1], uvb[2], uvb[3], uvb[4]
+  quad(image, mt, { { x0, y0 }, { x1, y0 }, { x0, y1 }, { x1, y1 } },
+    { { u0, v0 }, { u1, v0 }, { u0, v1 }, { u1, v1 } }, cols or WHITE4, alpha)
+end
+
+-- frame flips on a uv box: 1 H, 2 V, 4 R180 (3 / 5 rotations not used by
+-- ORAS's windows so far; drawn unflipped)
+local function flipBox(flip, b)
+  local u0, v0, u1, v1 = b[1], b[2], b[3], b[4]
+  if flip == 1 or flip == 4 then u0, u1 = 1 - u0, 1 - u1 end
+  if flip == 2 or flip == 4 then v0, v1 = 1 - v0, 1 - v1 end
+  return { u0, v0, u1, v1 }
+end
+local UNIT = { 0, 0, 1, 1 }
+
+function Layout:drawWindow(p, L, T, alpha)
+  local W, H = p.w, p.h
+  local frames = p.frames
+  local function frameTex(i)
+    local f = frames[i]
+    if not f then return nil end
+    local tex, mt = self:materialTexture(f.material)
+    return tex, mt, f.flip
+  end
+  local t1 = frameTex(1)
+  local fw, fh = t1 and t1.w or 0, t1 and t1.h or 0
+  -- content
+  local c = p.content
+  local ctex, cmt = self:materialTexture(c.material)
+  local s = p.stretch
+  local uv = c.uvs[1] or { { 0, 0 }, { 1, 0 }, { 0, 1 }, { 1, 1 } }
+  local cx0, cx1 = L + fw - s[1], L + W - fw + s[2]
+  local cy0, cy1 = T - fh + s[3], T - H + fh - s[4]
+  quad(ctex and ctex.image, cmt, { { cx0, cy0 }, { cx1, cy0 }, { cx0, cy1 }, { cx1, cy1 } }, uv, c.colours, alpha)
+  if #frames == 0 or fw == 0 then return end
+  local cols = nil
+  if #frames >= 8 then
+    -- corners LT RT LB RB at their own size, edges T B L R stretched
+    local function corner(i, x0, y0)
+      local tex, mt, flip = frameTex(i)
+      if not tex then return end
+      box(tex.image, mt, x0, y0, x0 + tex.w, y0 - tex.h, flipBox(flip, UNIT), nil, alpha)
+      return tex
+    end
+    local lt = corner(1, L, T)
+    local rt = frames[2] and select(1, frameTex(2))
+    local lb = frames[3] and select(1, frameTex(3))
+    local rb = frames[4] and select(1, frameTex(4))
+    corner(2, L + W - (rt and rt.w or fw), T)
+    corner(3, L, T - H + (lb and lb.h or fh))
+    corner(4, L + W - (rb and rb.w or fw), T - H + (rb and rb.h or fh))
+    local function edge(i, x0, y0, x1, y1)
+      local tex, mt, flip = frameTex(i)
+      if tex then box(tex.image, mt, x0, y0, x1, y1, flipBox(flip, UNIT), nil, alpha) end
+    end
+    local ltw, lth = lt and lt.w or fw, lt and lt.h or fh
+    edge(5, L + ltw, T, L + W - (rt and rt.w or fw), T - (select(1, frameTex(5)) or t1).h)
+    local bt = select(1, frameTex(6)) or t1
+    edge(6, L + (lb and lb.w or fw), T - H + bt.h, L + W - (rb and rb.w or fw), T - H)
+    local lf = select(1, frameTex(7)) or t1
+    edge(7, L, T - lth, L + lf.w, T - H + (lb and lb.h or fh))
+    local rf = select(1, frameTex(8)) or t1
+    edge(8, L + W - rf.w, T - (rt and rt.h or fh), L + W, T - H + (rb and rb.h or fh))
+    return
+  end
+  -- "around": each corner quad runs along one side, clamped past the image
+  local ex, ey = (W - fw) / fw, (H - fh) / fh
+  -- mirror coordinates of the TL image at each corner (1-frame mode)
+  local quads = {
+    { L, T, L + W - fw, T - fh, 0, 0, ex, 1 },                    -- TL, runs right
+    { L + W - fw, T, L + W, T - H + fh, 1, 0, 0, ey },            -- TR, runs down
+    { L + fw, T - H + fh, L + W, T - H, ex, 1, 0, 0 },            -- BR, runs left
+    { L, T - fh, L + fw, T - H, 0, ey, 1, 0 },                    -- BL, runs up
+  }
+  -- 4-frame order is LT RT LB RB; quads above are TL TR BR BL
+  local frameOf = { 1, 2, 4, 3 }
+  -- the implicit mirror of each corner (undone for own-texture frames)
+  local mirror = { 0, 1, 4, 2 }
+  for k = 1, 4 do
+    local q = quads[k]
+    local tex, mt, flip
+    if #frames >= 4 then tex, mt, flip = frameTex(frameOf[k]) else tex, mt = frameTex(1); flip = 0 end
+    if tex then
+      local b = { q[5], q[6], q[7], q[8] }
+      if #frames >= 4 then b = flipBox(flip, flipBox(mirror[k], b)) end
+      box(tex.image, mt, q[1], q[2], q[3], q[4], b, cols, alpha)
+    end
+  end
+end
+
+function Layout:drawText(p, L, T, alpha, text, opts)
+  local font = Text.font()
+  local size = p.sizeY
+  if font and font.height and font.height > 0 then size = p.sizeY * font.lineFeed / font.height end
+  local col = (opts.colour and opts.colour[p.name]) or p.top
+  col = { col[1], col[2], col[3], (col[4] or 1) * alpha }
+  local g = love.graphics
+  g.push()
+  g.translate(L, T)
+  g.scale(1, -1)                    -- text in y-down
+  local lines = Text.wrap(text, size, p.w)
+  local lh = p.sizeY + p.lineSpace
+  local blockH = #lines * lh
+  local y0 = (p.textY == 0) and 0 or (p.textY == 1 and (p.h - blockH) / 2 or (p.h - blockH))
+  local align = p.lineAlign
+  if align == 0 then align = p.textX + 1 end
+  for i, line in ipairs(lines) do
+    local lw = Text.width(line, size)
+    local x = (align == 2) and (p.w - lw) / 2 or (align == 3 and (p.w - lw) or 0)
+    Text.print(line, x, y0 + (i - 1) * lh, size, col)
+  end
+  g.pop()
+end
+
+local ORIGIN = { [0] = 0, 0.5, 1 }
+
+function Layout:drawPane(p, parentAlpha, opts)
+  local an = posed(opts, p.name)
+  local vis = opts.visible and opts.visible[p.name]
+  if vis == nil and an and an.vis ~= nil then vis = an.vis end
+  if vis == nil then vis = p.visible end
+  local text = opts.text and opts.text[p.name]
+  if p.kind == "txt1" and text then vis = (opts.visible and opts.visible[p.name]) ~= false end
+  if not vis then return end
+  local g = love.graphics
+  local alpha = p.alpha * parentAlpha
+  if an and an.alpha then alpha = an.alpha * parentAlpha end
+  if opts.alpha and opts.alpha[p.name] then alpha = alpha * opts.alpha[p.name] end
+  local pos = opts.pos and opts.pos[p.name]
+  local size = opts.size and opts.size[p.name]
+  local w = size and size[1] or (an and an.w) or p.w
+  local h = size and size[2] or (an and an.h) or p.h
+  g.push()
+  local at = opts.at and opts.at[p.name]
+  if at and self.base then
+    -- top-left wanted at (at[1], at[2]) on the layout canvas (y down from
+    -- its top-left): caller space -> window -> the parent's space
+    local b = self.base
+    local lx, ly = g.inverseTransformPoint(self:toWindow(b.x + at[1] * b.s, b.y + at[2] * b.s))
+    pos = { lx + w * ORIGIN[p.originX], ly - h * ORIGIN[p.originY] }
+  end
+  local tx, ty = p.tx, p.ty
+  if an then tx, ty = an.tx or tx, an.ty or ty end
+  g.translate(pos and pos[1] or tx, pos and pos[2] or ty)
+  local rz = (an and an.rz) or p.rz
+  local sx, sy = (an and an.sx) or p.sx, (an and an.sy) or p.sy
+  local scl = opts.scale and opts.scale[p.name]
+  if scl then sx, sy = scl[1], scl[2] end
+  if rz ~= 0 then g.rotate(math.rad(rz)) end
+  if sx ~= 1 or sy ~= 1 then g.scale(sx, sy) end
+  local L = -w * ORIGIN[p.originX]
+  local T = h * ORIGIN[p.originY]
+  -- rectangle in the caller's space (touch)
+  local ax, ay = self:toCaller(g.transformPoint(L, T))
+  local bx, by = self:toCaller(g.transformPoint(L + w, T - h))
+  self.rects[p.name] = { math.min(ax, bx), math.min(ay, by), math.max(ax, bx), math.max(ay, by) }
+  -- posed vertex colours: the pane's own with the animated channels
+  local colours = p.colours
+  if an and an.colours and colours then
+    colours = {}
+    for i = 1, 4 do
+      local c, o = p.colours[i] or { 1, 1, 1, 1 }, an.colours[i]
+      colours[i] = o and { o[1] or c[1], o[2] or c[2], o[3] or c[3], o[4] or c[4] } or c
+    end
+  end
+  if p.kind == "pic1" then
+    local tex, mt = self:materialTexture(p.material)
+    local uv = p.uvs[1] or { { 0, 0 }, { 1, 0 }, { 0, 1 }, { 1, 1 } }
+    local pic = opts.picture and opts.picture[p.name]       -- caller image override
+    if pic then tex, uv = { image = pic }, { { 0, 0 }, { 1, 0 }, { 0, 1 }, { 1, 1 } }; mt = nil end
+    quad(tex and tex.image, mt, { { L, T }, { L + w, T }, { L, T - h }, { L + w, T - h } }, uv, colours, alpha)
+  elseif p.kind == "wnd1" then
+    local sw, sh = p.w, p.h
+    p.w, p.h = w, h
+    self:drawWindow(p, L, T, alpha)
+    p.w, p.h = sw, sh
+  elseif p.kind == "txt1" then
+    -- the layout's own strings are mostly placeholders ("1234567890"):
+    -- drawn only with opts.ownText
+    local s = text or ((opts.ownText and p.visible and p.text) or nil)
+    if s and s ~= "" then
+      local saved = p.w
+      p.w = w
+      self:drawText(p, L, T, alpha, s, opts)
+      p.w = saved
+    end
+  end
+  local childAlpha = p.influenced and alpha or parentAlpha
+  for _, ch in ipairs(p.children) do self:drawPane(ch, childAlpha, opts) end
+  g.pop()
+end
+
+-- draw with the layout's top-left at screen (x, y), `scale` screen pixels
+-- per layout unit
+function Layout:draw(x, y, scale, opts)
+  opts = opts or {}
+  local lyt = self.lyt
+  local g = love.graphics
+  g.push("all")
+  scale = scale or 1
+  self.base = { x = x, y = y, s = scale }
+  -- the caller's space in window pixels (callers translate and scale,
+  -- never rotate)
+  local x0, y0 = g.transformPoint(0, 0)
+  local x1, y1 = g.transformPoint(1, 1)
+  self.caller = { x0, y0, (x1 - x0) ~= 0 and (x1 - x0) or 1, (y1 - y0) ~= 0 and (y1 - y0) or 1 }
+  g.translate(x + lyt.width / 2 * scale, y + lyt.height / 2 * scale)
+  g.scale(scale, -scale)
+  if lyt.root then self:drawPane(lyt.root, 1, opts) end
+  g.pop()
+end
+
+function Layout:toCaller(wx, wy)
+  local c = self.caller
+  if not c then return wx, wy end
+  return (wx - c[1]) / c[3], (wy - c[2]) / c[4]
+end
+
+function Layout:toWindow(x, y)
+  local c = self.caller
+  if not c then return x, y end
+  return c[1] + x * c[3], c[2] + y * c[4]
+end
+
+function Layout:rect(name)
+  local r = self.rects[name]
+  if r then return r[1], r[2], r[3], r[4] end
+end
+
+-- the pane whose rectangle (from the last draw) holds screen point x, y;
+-- `names` limits the search (a list), else every bnd1 / pic1 pane
+function Layout:hit(x, y, names)
+  local list = names
+  if not list then
+    list = {}
+    for _, p in ipairs(self.lyt.order) do
+      if p.kind == "bnd1" then list[#list + 1] = p.name end
+    end
+  end
+  for _, n in ipairs(list) do
+    local r = self.rects[n]
+    if r and x >= r[1] and x <= r[3] and y >= r[2] and y <= r[4] then return n end
+  end
+end
+
+function Layout:pane(name) return self.lyt.panes[name] end
+
+return Layout

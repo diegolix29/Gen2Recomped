@@ -58,6 +58,10 @@ code behind the mod loader and can switch to these later.
 
 Each step ends with something testable, like the DS imports did.
 
+Current order (2026-11-20): finish step 8 (UI) completely, then the start
+of the game (title, intro, name / gender, the new-game scenes from the
+game's own scripts), then the rest of step 7, then 9 and 10.
+
 0. **Foundation** (done): dump reader, `.code` decompression, RomFS census.
    Your dump: Alpha Sapphire, `CTR-P-ECLA`, program `000400000011C500`.
 1. **Game target + importer** (done): `omegaruby` / `alphasapphire` in
@@ -131,8 +135,10 @@ Each step ends with something testable, like the DS imports did.
    map edges, other matrices), grass encounters from the zone's table with
    Gen 6 weights, shown as a message. Spawns in Littleroot (zone 6; env
    `ORAS_ZONE` picks another). Player = a red marker; no people, scripts,
-   menus or saves. Decoders borrowed from the mod via `oras/gfx/ModLib.lua`
-   (the exe build now packs `oras/` and those five libs).
+   menus or saves. 3DS formats are the port's own modules (2026-11-18):
+   `oras/ctr/Bch.lua`, `H3d.lua`, `Pica.lua`, `GfMotion.lua` and
+   `oras/gfx/Mat4.lua` -- the formats as the Terrarium mod decoded them; the
+   port never loads anything from `bundlemods/`.
 6. **Scripts** (started 2026-11-14): `oras/script/Amx.lua` parses every
    zone script (zone pack part 2): standard Pawn AMX 3.x (file / AMX version
    10, defsize 8), publics and natives named by 32-bit HASHES, code + data
@@ -215,6 +221,45 @@ Each step ends with something testable, like the DS imports did.
    No or a cancellable menu's last option); the runtime draws it over the
    question. Found by tracing every zone's people for the natives right
    after a line ending in "?" (438 Yes / No, 304 menu polls).
+   STORY PROGRESS (2026-11-17, offline only):
+   - SCENES: each zone script's DATA section lists (event, work, value)
+     triples ending in -1; the zone runs the event when the player is in it
+     with work == value (once per visit). Littleroot: 1 @ 0x4082 = 0 (new
+     game: the moving-truck arrival), 2 / 5 / 3 / 4 @ 0x4070 = 3 / 7 / 9 /
+     11, 6-8 @ 0x40F7 = 1 / 4 / 7; the player's house 1F (223): 1 @ 0x4082 =
+     1, 2 @ 3, 3 / 4 / 5 / 9 / 6 @ 0x4071 = 1 / 3 / 6 / 8 / 10.
+   - SHARED SCRIPTS a/0/2/9 (85 files, each its own events): events no
+     zone main switches on (people 10591, triggers 10600, new game 9600)
+     run there; 74D78DAD(n) = call event n and come back (zone events
+     1-5 are such hand-offs). Vm pauses after it (`yieldNow`), Events keeps
+     a call stack. Their text: the zone's bank when it has the line, else
+     story bank 206 + member (member 47 = both houses -> 253).
+   - 21D6FFB6(zone, x, ?, y, ?) = warp (the arrival ends in the house at
+     16,18), applied by Field:eventFrame.
+   - Plain wait(1) pauses no longer count as stuck (up to 900 frames).
+   - Saved: works 0x4000.. + flags + zone / tile in the save dir
+     (oras_story_<game>.lua), written after every script; boot loads it,
+     else a new game. F5 = new story.
+   Offline: new game -> Mom's "You're here at last!" -> house -> movers ->
+   "go and see your new room upstairs" (0x4082 = 2).
+   FURNITURE (2026-11-17, offline): entities kind 1 = script, ?, ?, ?, x,
+   y, width, height; A on a covered tile runs it (Field:useFurniture). The
+   room clock (zone 224, 10582 at 10,6) sets the time from the PC clock
+   (6089524B(slot, ?, digits, 0 hour / 2 minute) -> {CMD 02xx slot}), Mom
+   comes up, 0x4082 = 3.
+   MODEL NUMBERS (2026-11-17): kind in the high bits -- 0 = a/0/2/1 member,
+   0x1000 + n = member 446 + n (Pokemon: movers pm0067 / pm0067a, Route
+   101 Poochyena pm0261, Groudon / Kyogre / Rayquaza), 0x2000 + n = it + n
+   = member 353 + n (item balls, dolls; 0x2000 = hidden item), 0x3000 + n
+   = ob + n. Model 122 (a "monsball" slot) = the rival, the player's
+   opposite (oras/gfx/Character.lua C.member). Other monsball slots
+   (123-160) are not mapped yet.
+   GROUND: a tile's height is now the floor (lowest surface, climbing
+   steps <= T.CLEARANCE 30), not the top: Birch's lab front row 93-99,184
+   took the roof edge (50) and the lab exit put the player on the roof.
+   TEXTURE UNIT 1: terrain meshes whose unit 0 is "projection_dummy" use
+   unit 1's texture / transform / wrap (Poke Mart rooms t102fs0101: 10 of
+   13 meshes were skipped, the Mart showed its floor only).
    1 most common -- read as Gen 4 / 5's 0 up, 1 down, 2 left, 3 right
    (people turn to the player on A). Camera modes like the Gen 4 / 5 VOXEL
    key: V / SELECT steps overhead -> 1st -> 3rd person, Q / E / right stick
@@ -227,16 +272,152 @@ Each step ends with something testable, like the DS imports did.
    People and the player now draw as their real field models
    (`oras/gfx/Character.lua`, a/0/2/1: model number = member in the low 12
    bits; rstr0001 = 171 = May, rstr0002 = 172 = Brendan). Motions from part
-   1 through the mod's GF1Motion + H3D.poser (field leg IK): people stand in
+   1 through GfMotion + H3d.poser (field leg IK): people stand in
    slot 0, the player walks (slot 2) / runs (slot 4) at 30 fps. People's
    facing is next.
    Was a gap after the step 5 test: only the ground rendered -- buildings and
    trees are probably separate placed models (area pack part 1 BCH?);
    F12's dump lists meshes skipped for missing textures to check.
-7. **Battles**: Gen 6 mechanics (Fairy type, Mega Evolution, new abilities)
-   on the existing battle engine; ORAS models, effects and arenas are
-   already done.
-8. **UI**: bottom screen, menus, PokéNav Plus, Pokédex, bag, party.
+   Field fixes 2026-11-18: tall grass = permission top byte 0x20
+   (0x20004004 on Route 101; `T.isGrass`) -- the kind byte is 0 there, so no
+   encounter ever rolled. Terrain colour = vertex colour only when the
+   material's combiner reads it (`Arena.usesVertexColor`: enc_grass has
+   black vertex colours it never uses -- the grass drew black) x the
+   combiner's constant colour (RGB); a "colour" above 1 is data, not
+   colour (enc_grass stores 0-48 per blade, alpha too: black, and blades cut
+   out -- "only two rows") and the mesh draws white. Zones change by walking only on outdoor
+   (multi-cell) matrices: interior matrices hold several rooms side by side
+   and "nearest zone centre" gave the Mart another town's zone, banner and
+   scripts; the banner shows only when the place name changes. Birch's bag:
+   0x2049 = it0073, a "dummy" slot (members 424-426 = it0071-0073); the bag
+   is it0074_00, member 427 (texture it0074_00_bag) -- Character.DUMMY_STANDIN
+   maps it; other dummy slots are not drawn.
+7. **Battles** (started 2026-11-17): the port's own code, written from what
+   the Terrarium mod decoded about ORAS battles (its lib/ORASActorCache.lua,
+   ORASEffectModels.lua, ORASArenas.lua, ORASArenaStage.lua, PokemonActors
+   sizing) -- the mod is a reference only: nothing of it is loaded, called
+   or cached (a version that ran the mod's builders was removed 2026-11-18).
+   - `oras/battle/Actor.lua`: a species from a/0/0/8 (index member 0; block
+     2 + 8 * form: +1 model, +3 textures, +4 shiny, +6 motions -- part 1 the
+     GF pack, part slot + 3 motion `slot`'s visibility), its own meshes
+     (pmNNNN textures, no `_mask`) plus flame meshes (intensity textures,
+     additive), skinned frame by frame by its battle motions at 30 fps,
+     alternate parts switched by the visibility animations, feet on the
+     floor, battle size from the posed extent (readable curve: ^0.72 of
+     size / 1.70 m, floor 0.29, cap 1.58, x 163 cm).
+   - `oras/battle/Arena.lua`: a/1/3/6 stages (`btl_G` stage, `btl_F`
+     backdrop, `btl_O_<env>_m` base; player -Z, foe +Z, 430 cm apart) with
+     blend (reg 0x101), alpha test (0x104), combiner constant colour, bind
+     placement (collapsed bases keep stored positions), texture scroll.
+   - `oras/battle/Battle.lua`: single wild battles, Gen 6 rules -- stats
+     (IVs, EVs, natures), damage (STAB, 1/16 crits at 1.5, 85-100 %), the
+     Gen 6 type chart, stat stages, priority / Speed, multi-hit, drain /
+     recoil, PP, experience (b * L / 7), level-up and new moves. Not yet:
+     status conditions, abilities, items, switching, bag, catching,
+     trainers, doubles, move animations.
+   - Battle HUD (one screen): plates foe top-left / player above the band;
+     the bottom band holds a smaller talk window (left) and FIGHT / BAG /
+     POKeMON / RUN as 2 x 2 (right); the moves fill the band.
+   - `oras/battle/BattleView.lua`: tex0 x vertex colour x kc, opaque /
+     blended / additive passes, bases lifted 3 cm; singles camera (eye
+     -269, 215, -663 cm, focus 13, 40, 0, 30 degrees); Pokemon play their
+     idle motion; HUD (HP bars, FIGHT / RUN, moves with PP). Not yet:
+     attack / damage / faint motions (slots 8-17, same Actor.frame), move
+     effects (from what the mod found in ORASEffects* / ORASWazaSeq),
+     blinks, shadows, camera moves.
+   - Natives (Route 101, zone 23): the bag is person 0 (an item model),
+     event 4. `43C27227(1, 1)` = the bag's pick (work 0x4030: 0 Treecko /
+     1 Torchic / 2 Mudkip, level 5; the starter joins the party), then
+     `1B0B8B06(pick, 1)` = the Poochyena battle (Lv. 2; read only in zone
+     23 with 1 -- another event passes 0), then Birch's "Whew... You saved
+     my hide" and 0x4076 = 3. `AE0E6742(1, species, form, 5, 0, x, y, setup)`
+     = a DexNav hidden Pokemon (the rival's lesson, event 9, and Route
+     102's); its 4th argument is used as the level (unconfirmed).
+     `AFF52EF1` (first taken for the bag) belongs to that lesson. All pause
+     the script until the screen ends (Events.app / appDone). A story saved
+     past the bag with an empty party opens the pick + battle on load.
+   - Wild battles: a grass step that rolls the zone's table (Gen 6 slot
+     weights) opens the battle screen (none while the party is empty).
+   - Trainers (2026-11-18): a person whose script is 3000 + n is trainer n
+     (Route 102: Calvin 3007, Rick 3008, Tiana 3010, Allen 3301) -- no
+     script switches on those numbers, the game's code runs them. Record
+     word 8 = sight in tiles along their facing: stepping into a clear line
+     of sight, or talking to them, starts the battle against their team
+     (data/generated trainers: given moves, IVs = difficulty * 31 / 255);
+     "You are challenged by ...", "... sent out ...", the opposing
+     Pokemon in turn, x1.5 experience. A win sets story flag 0x10000 + n.
+     Not yet: walk-up, the "!" bubble, trainer text (intro / defeat /
+     after lines), prize money, the rival's scripted battles.
+   - Motions: the core cues physical (slot 8, else 9-12) / special (12,
+     else 13, 14, 8) on the attacker, damage (16) on each hit, faint (17,
+     held, then gone); the view plays them at 30 fps with their visibility
+     animations, then returns to the idle loop.
+   - Move effects (2026-11-18): `oras/ctr/Sesd.lua` (timelines a/0/3/4,
+     member = move + 119), `oras/ctr/Cgfx.lua` (particle files a/0/3/1),
+     `oras/battle/Particles.lua` (emitters / particles at 30 fps) and
+     `oras/battle/MoveFx.lua` (0x2B spawns on the slot's attach 0x2F, flights,
+     0x32 aim, 0x34 scale, 0x35 turn, 0x3A lens slots, 0x0C hit; screen
+     quads over the 3D frame). Body points are fractions of the battle
+     height for now. The text waits while a move plays. Not yet: effect
+     models 0x3F, sprays 0x7B, sounds, move cameras 0x17, actor moves /
+     tint. OPTIONS -> BATTLE EFFECTS OFF skips them.
+   - Bag in battle (BAG): medicine on a party member, Poke Balls with the
+     Gen 6 capture formula (no ball bonuses yet; trainers block balls);
+     POKEMON switches; each costs the turn. Caught Pokemon join the party
+     (the box past six).
+   - The party is saved in the story file (`party = {...}`); a lost battle
+     heals it and the story goes on (no blackout yet). Stage = grass (kusa)
+     for now; zone -> stage mapping is next.
+8. **UI** (started 2026-11-18)
+   - Screens: the engine's `src/ui/SecondScreen.lua`, as Gen 4 / Gen 5 use
+     it -- 2ND SCREEN = SWAP (H shows / hides it), CORNER, DEVICE,
+     TOP/BOTTOM, SIDE BY SIDE, OFF (one screen). The 3D view and the top
+     screen's 2D get `SecondScreen.mainSize`; the bottom screen is drawn in
+     its 256 x 192 space: PokeNav Plus's place in the field (place, time,
+     party), the commands / moves in battle (on the top screen's right with
+     OFF). START MENU = 2ND SCREEN puts the X menu there.
+   - Text: the game's own font, CFNT `a/1/6/7` (`oras/text/Cfnt.lua`: FINF
+     pointers at +0x10/+0x14/+0x18, 24 x 30 cells, A4 sheets), through
+     `oras/ui/Text.lua` on the 400 x 240 top screen.
+   - The game's UI art (found 2026-11-20): ~150 small GARCs whose LZ11
+     member is a Game Freak name list (u32 count + 0x40-byte name slots)
+     followed by one or more `darc` archives holding `blyt/*.bclyt`,
+     `timg/*.bclim`, `anim/*.bclan` (the old census looked for magics at
+     the start of members only; CLIM's magic is a footer). Readers:
+     `oras/ctr/Darc.lua`, `Clim.lua` (image at the top-left of power-of-two
+     storage, padding repeats the edge pixels -> cropped), `Clyt.lua`
+     (panes 0x4C, materials name[0x14] + 7 colours + flags + maps /
+     matrices / gens / TEV, pic1 / txt1 / wnd1 / bnd1, groups), `Clan.lua`
+     (pai1 tags CLPA / CLVI / CLVC / CLMC / CLTS / CLTP, hermite / step).
+     `oras/ui/Layout.lua` draws a layout like the NW4C runtime (pane tree,
+     origins, influenced alpha, pictures, 1 / 4 / 8-frame windows stretched
+     by clamping, text in the game font, hit boxes for touch); opts place
+     and fill panes the way game code does. `oras/ui/Ui.lua` maps screens
+     to packs (map in its header) and falls back to the drawn panels.
+   - On the game's layouts so far: the field talk window (`a/0/9/4`
+     message_win: talk variant d + 1x, two lines 28 / 2a, moved to the
+     bottom of the top screen), script menus (`a/1/5/3` list_menu: 4 rows,
+     cursor, scroll arrows), Yes / No as the bottom screen's buttons
+     (`a/0/4/7` yesno_02_lower: buttons x / 13, hit boxes e / f). Not yet
+     played: BCLAN animations (windows appear in their bind pose).
+   - `oras/ui/Menu.lua`: X menu (2 x 3 tiles: POKeMON, BAG, SAVE, OPTIONS,
+     EXIT), party (2 x 3), summary, bag (pockets), battle BAG / POKeMON.
+     OPTIONS = the cartridge's own rows and words (game text bank 93: TEXT
+     SPEED SLOW / NORMAL / FAST, BATTLE EFFECTS ON / OFF, BATTLE STYLE SWITCH
+     / SET, descriptions, CONFIRM / QUIT), then the engine's rows from
+     `OptionsMenu.buildRows` that act here (SOUND, MUSIC / SFX VOL, MUSIC
+     FILTER, 2ND SCREEN, BATTLE MENU, 2ND SIZE, CAM TILT -> the ORAS camera
+     (an angle leans the overhead view, FIRST / THIRD PERSON), 3D RES -> the
+     3D canvas multiple, START MENU, PERFORMANCE, VIDEO MODE, MAX FPS, GAME
+     SPEED), then PLAYER. The 2D-renderer rows (COLORS, TILT, GBC FX, ZOOM,
+     VOID FILL, BATTLE LAYOUT ...) have nothing to act on in a 3D game.
+   - Items: natives 8D5E8E31 / 8D631FFE = addItem(item, count), BF3BFFDD =
+     itemCount(item); the bag and box are saved with the story.
+   - F1 shows the debug lines. Still to come: the X menu, party, summary,
+     bag, options, save and battle windows on their layouts; touch on the
+     bottom screen (Layout:hit / Ui.hitYesNo are ready); BCLAN playback;
+     the speech tail / sign / shout window kinds; Pokedex, PokeNav Plus
+     apps, trainer card, shops, PC, name input.
 9. **Audio**: BCSAR / BCSTM / BCWAV (`sound/`).
 10. **Saves** and the rest (contests, Secret Bases, DexNav, soaring).
 

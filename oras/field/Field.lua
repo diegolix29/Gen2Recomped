@@ -109,7 +109,7 @@ function F:setMatrix(mat)
   table.sort(self.zonesHere, function(a, b) return a.id < b.id end)
   -- the people of every zone in this matrix (step 6: shown, solid, and A
   -- names their script until the VM runs it)
-  self.people, self.byId, self.triggers = {}, {}, {}
+  self.people, self.byId, self.triggers, self.furniture = {}, {}, {}, {}
   -- scripted add / remove / walk state belongs to the matrix the scripts ran on
   if self.events then self.events.override, self.events.moves, self.events.placements = {}, {}, {} end
   for _, zh in ipairs(self.zonesHere) do
@@ -117,7 +117,8 @@ function F:setMatrix(mat)
     for i, p in ipairs(zone.entities and zone.entities.people or {}) do
       local rec = { zone = zh.id, index = i, id = p.id, model = p.model, script = p.script, x = p.x, y = p.y,
                     flag = p.words and p.words[5] or 0,
-                    facing = F.FACING[p.words and p.words[7] or 1] or "down" }
+                    facing = F.FACING[p.words and p.words[7] or 1] or "down",
+                    sight = p.words and p.words[8] or 0 }
       self.people[#self.people + 1] = rec
       -- several people of different story moments can share a tile: keep
       -- them all, personAtTile picks the one that is there now
@@ -126,6 +127,17 @@ function F:setMatrix(mat)
     -- TRIGGERS (cutscenes): words = script, value, story work, 0, 0, 0, x,
     -- y, width, height; stepping inside runs the script while the work
     -- holds the value (Littleroot's north exit: work 0x4070 = 0 -> script 10)
+    -- FURNITURE (signs, the clock, the TV, dolls): words = script, ?, ?, ?,
+    -- x, y, width, height; A on a covered tile runs the script (room 224:
+    -- the clock 10582 at 10,6 sets the time and brings Mom up)
+    for i, fu in ipairs(zone.entities and zone.entities.furniture or {}) do
+      local w = fu.words or {}
+      if (w[1] or 0) > 0 then
+        self.furniture[#self.furniture + 1] = { zone = zh.id, index = i, script = w[1],
+          x0 = w[5] or 0, z0 = w[6] or 0,
+          x1 = (w[5] or 0) + math.max(1, w[7] or 1) - 1, z1 = (w[6] or 0) + math.max(1, w[8] or 1) - 1 }
+      end
+    end
     for i, t in ipairs(zone.entities and zone.entities.triggers or {}) do
       local w = t.words or {}
       self.triggers[#self.triggers + 1] = { zone = zh.id, index = i, script = w[1], value = w[2], work = w[3],
@@ -149,6 +161,46 @@ function F:afterEvent()
   self.gx, self.gz = a.x, a.z
   self.fromX, self.fromZ, self.t, self.moving = a.x, a.z, 1, false
   if self.free then self.fx, self.fz = a.x + 0.5, a.z + 0.5 end
+end
+
+-- one frame of a running event: walk its actors, step its script, and
+-- take a warp the script asked for (the script ends there)
+function F:eventFrame(dt, input)
+  local ev = self.events
+  self.wasBusy = true
+  self:stepActors(dt)
+  ev:update(dt, input)
+  local w = ev.warpTo
+  if w then
+    ev.warpTo = nil
+    ev.vm, ev.stack, ev.pages, ev.text, ev.choice = nil, {}, nil, nil, nil
+    ev.moves, ev.placements = {}, {}
+    self.afterTrigger = nil
+    self.log[#self.log + 1] = ("script warp -> zone %s at %s,%s"):format(tostring(w.zone), tostring(w.x), tostring(w.y))
+    self:go(w.zone, w.x, w.y)
+  end
+end
+
+-- a zone scene (Events:scenes) whose story work holds its value runs when
+-- the field is idle in that zone, once per visit
+function F:checkScene()
+  local ev = self.events
+  if not (ev and self.zone) or self.moving then return false end
+  local sc = ev:sceneFor(self.zone)
+  if not sc then return false end
+  self.scenesRun = self.scenesRun or {}
+  local key = sc.event .. ":" .. sc.work .. ":" .. sc.value
+  if self.scenesRun[key] then return false end
+  self.scenesRun[key] = true
+  local zone = self.data.zones[self.zone]
+  local bank = zone and zone.words and zone.words[4]
+  self.log[#self.log + 1] = ("scene zone %d event %d (work %X = %d)"):format(self.zone, sc.event, sc.work, sc.value)
+  local ok, err = pcall(ev.talk, ev, self.zone, bank, sc.event, nil)
+  if not ok then
+    ev.vm, ev.pages, ev.text = nil, nil, nil
+    self.log[#self.log + 1] = ("scene failed: %s"):format(tostring(err))
+  end
+  return true
 end
 
 -- a person is there unless their spawn flag (record word 5) is set
@@ -184,6 +236,29 @@ function F:personAtTile(gx, gz)
     if p.x == gx and p.y == gz and self:present(p) then return p end
   end
   return nil
+end
+
+function F:furnitureAt(gx, gz)
+  for _, fu in ipairs(self.furniture or {}) do
+    if gx >= fu.x0 and gx <= fu.x1 and gz >= fu.z0 and gz <= fu.z1 then return fu end
+  end
+  return nil
+end
+
+-- A on furniture: its script runs like a person's, with no one talked to
+function F:useFurniture(fu)
+  if not self.events then
+    self.message = ("%s furniture %d: script %d."):format(self:zoneName(fu.zone), fu.index, fu.script)
+    return
+  end
+  local zone = self.data.zones[fu.zone]
+  local bank = zone and zone.words and zone.words[4]
+  self.log[#self.log + 1] = ("furniture zone %d #%d: script %d"):format(fu.zone, fu.index, fu.script)
+  local ok, err = pcall(self.events.talk, self.events, fu.zone, bank, fu.script, nil)
+  if not ok then
+    self.events.vm, self.events.pages, self.events.text = nil, nil, nil
+    self.log[#self.log + 1] = ("furniture script failed: %s"):format(tostring(err))
+  end
 end
 
 -- a person's tile position, smooth while a script walks them
@@ -331,8 +406,74 @@ end
 -- through self.events (oras/script/Events.lua, set by the runtime). Script
 -- 2000 and friends end without a word, as in the game. Without a runner
 -- (headless checks) the person's numbers are shown instead.
+-- TRAINERS: a person whose script is 3000 + n is trainer n (Route 102:
+-- Calvin 3007, Rick 3008, Tiana 3010, Allen 3301). No zone or shared
+-- script switches on those numbers -- the game's own code runs trainers.
+-- Record word 8 is how many tiles they see along their facing. Beaten
+-- trainers are kept as story flags F.TRAINER_FLAG + n (outside the game's
+-- flag range), so they stay beaten across saves.
+F.TRAINER_SCRIPT_MIN, F.TRAINER_SCRIPT_MAX = 3000, 3999
+F.TRAINER_FLAG = 0x10000
+
+function F:trainerOf(p)
+  local s = p and p.script or 0
+  if s >= F.TRAINER_SCRIPT_MIN and s <= F.TRAINER_SCRIPT_MAX then return s - F.TRAINER_SCRIPT_MIN end
+  return nil
+end
+
+function F:trainerBeaten(id)
+  return self.events and self.events.flags[F.TRAINER_FLAG + id] == true
+end
+
+-- the trainer's battle (oras/Runtime.lua opens it; a win marks them beaten)
+function F:trainerBattle(p, id)
+  local ev = self.events
+  if not ev then return false end
+  ev.app = { kind = "battle" }
+  ev.battleRequest = { trainer = id, noRun = true, person = p.zone .. "/" .. p.id }
+  self.log[#self.log + 1] = ("trainer %d (zone %d person %d) battle"):format(id, p.zone, p.id)
+  return true
+end
+
+-- a trainer who can see the player from where they stand: the player on
+-- their facing line, within their sight, nothing solid or standing between
+F.DIR = { up = { 0, -1 }, down = { 0, 1 }, left = { -1, 0 }, right = { 1, 0 } }
+function F:checkSight()
+  for _, p in ipairs(self.people or {}) do
+    local id = (p.sight or 0) > 0 and self:trainerOf(p)
+    if id and self:present(p) and not self:trainerBeaten(id) then
+      local d = F.DIR[p.facing]
+      if d then
+        local dx, dz = self.gx - p.x, self.gz - p.y
+        local n = d[1] ~= 0 and dx * d[1] or dz * d[2]
+        local side = d[1] ~= 0 and dz or dx
+        if side == 0 and n >= 1 and n <= p.sight then
+          local clear = true
+          for k = 1, n - 1 do
+            local tx, tz = p.x + d[1] * k, p.y + d[2] * k
+            local perm = T.perm(self.mat, tx, tz)
+            if (perm and T.solid(perm)) or self:personAtTile(tx, tz) then clear = false; break end
+          end
+          if clear then
+            self.facing = ({ up = "down", down = "up", left = "right", right = "left" })[p.facing] or self.facing
+            return self:trainerBattle(p, id)
+          end
+        end
+      end
+    end
+  end
+  return false
+end
+
 function F:talkTo(p)
   p.facing = ({ up = "down", down = "up", left = "right", right = "left" })[self.facing] or p.facing
+  local tid = self:trainerOf(p)
+  if tid and self.events then
+    if not self:trainerBeaten(tid) then return self:trainerBattle(p, tid) end
+    -- beaten: their after-battle line comes with the trainer text (not
+    -- read yet), so nothing is said
+    return
+  end
   if self.events then
     local zone = self.data.zones[p.zone]
     local bank = zone and zone.words and zone.words[4]
@@ -354,10 +495,19 @@ function F:place(zoneId, gx, gz, arrivedOnWarp)
   self.gx, self.gz = tx, tz
   self.fromX, self.fromZ, self.t = tx, tz, 1
   self.zone = zoneId
-  self.zone = self:zoneAt(tx, tz) or zoneId
+  -- the warp's own zone; only an outdoor matrix re-reads it by position
+  -- (interior matrices hold several rooms side by side)
+  if self.mat and (self.mat.width or 1) * (self.mat.height or 1) > 1 then
+    self.zone = self:zoneAt(tx, tz) or zoneId
+  end
+  self.bannerName = self:zoneName(self.zone)
   self.onWarp = arrivedOnWarp and self:warpAt(tx, tz) or nil
   self.moving = false
   self.fx, self.fz = tx + 0.5, tz + 0.5
+  self.scenesRun = {}     -- each zone scene runs once per visit
+  -- the (often solid) door mat a warp put us on: free walk ignores it until
+  -- the body has left it
+  self.matCell = arrivedOnWarp and { tx, tz } or nil
   self.log[#self.log + 1] = ("enter %s (zone %d, matrix %d) at %d,%d"):format(self:zoneName(self.zone), self.zone, self.mat.id, tx, tz)
 end
 
@@ -463,8 +613,13 @@ function F:freeOk(x, z)
   local h0 = T.height(self.mat, cx, cz)
   for _, d in ipairs({ { -r, -r }, { r, -r }, { -r, r }, { r, r }, { 0, 0 } }) do
     local gx, gz = math.floor(x + d[1]), math.floor(z + d[2])
-    if not self:walkable(gx, gz) or self:personAtTile(gx, gz) then return false, gx, gz end
-    local h1 = T.height(self.mat, gx, gz)
+    -- the cell the player stands in never blocks (a warp drops you on a
+    -- door mat that is itself solid, like the houses' 15,18; grid steps
+    -- only ever test the cell ahead)
+    local here = (gx == self.gx and gz == self.gz)
+      or (self.matCell and gx == self.matCell[1] and gz == self.matCell[2])
+    if not here and (not self:walkable(gx, gz) or self:personAtTile(gx, gz)) then return false, gx, gz end
+    local h1 = not here and T.height(self.mat, gx, gz) or nil
     if h0 and h1 and math.abs(h0 - h1) > F.STEP_MAX then return false, gx, gz end
   end
   return true
@@ -473,8 +628,10 @@ end
 -- input: { vx, vz (world direction, length <= 1), run, a }
 function F:freeUpdate(dt, input)
   if self.pending or not self.mat then return end
-  if self.events and self.events:busy() then self:stepActors(dt); self.events:update(dt, input); return end
+  if self.events and self.events:busy() then return self:eventFrame(dt, input) end
+  if self.wasBusy then self.wasBusy = nil; if self.onEventEnd then self.onEventEnd(self) end end
   if self.afterTrigger then return self:afterEvent() end
+  if self:checkScene() then return end
   if self.message then
     if input.a then self.message = nil end
     return
@@ -483,6 +640,8 @@ function F:freeUpdate(dt, input)
     local v = F.DIRS[self.facing]
     local p = self:personAtTile(self.gx + v[1], self.gz + v[2])
     if p then return self:talkTo(p) end
+    local fu = self:furnitureAt(self.gx + v[1], self.gz + v[2])
+    if fu then return self:useFurniture(fu) end
   end
   local vx, vz = input.vx or 0, input.vz or 0
   local len = math.sqrt(vx * vx + vz * vz)
@@ -503,10 +662,19 @@ function F:freeUpdate(dt, input)
   for _, b in ipairs({ { ok, bx, bz }, { ok2, bx2, bz2 } }) do
     if not b[1] and b[2] then
       local w = self:warpAt(b[2], b[3])
-      if w then self.moving = false; return self:useWarp(w) end
+      -- not the warp just arrived on (that bounced you straight back out),
+      -- and only a door AHEAD: the body's back edge still grazes the solid
+      -- mat you came in on as you walk away from it
+      local ahead = (b[2] - self.gx) * vx + (b[3] - self.gz) * vz > 0
+      if w and w ~= self.onWarp and ahead then self.moving = false; return self:useWarp(w) end
     end
   end
   self.moving = moved
+  if self.matCell then
+    local r, m = F.FREE_RADIUS, self.matCell
+    if math.floor(self.fx - r) > m[1] or math.floor(self.fx + r) < m[1]
+      or math.floor(self.fz - r) > m[2] or math.floor(self.fz + r) < m[2] then self.matCell = nil end
+  end
   local gx, gz = math.floor(self.fx), math.floor(self.fz)
   if gx ~= self.gx or gz ~= self.gz then
     self.backX, self.backZ = self.gx, self.gz
@@ -535,14 +703,22 @@ function F:arrive()
   local w = self:warpAt(self.gx, self.gz)
   if w and w ~= self.onWarp then return self:useWarp(w) end
   if not w then self.onWarp = nil end
-  local z = self:zoneAt(self.gx, self.gz)
+  -- walking into another zone: only on the big outdoor matrices. Interior
+  -- matrices pack several rooms (Poke Center / Mart floors) whose zone
+  -- centres sit side by side, and "nearest centre" handed out another
+  -- town's room -- its banner, and its scripts. The banner shows when the
+  -- place NAME changes (ORAS shows none for buildings).
+  local z = (self.mat and (self.mat.width or 1) * (self.mat.height or 1) > 1) and self:zoneAt(self.gx, self.gz) or nil
   if z and z ~= self.zone then
     self.zone = z
-    self.toast = self:zoneName(z)
+    local name = self:zoneName(z)
+    if name ~= self.bannerName then self.toast = name end
+    self.bannerName = name
   end
   if self:checkTriggers(self.gx, self.gz) then self.moving = false; return end
+  if self:checkSight() then self.moving = false; return end
   local p = T.perm(self.mat, self.gx, self.gz)
-  if p and T.kind(p) == T.KIND_GRASS and self.rng() < F.ENCOUNTER_RATE then
+  if p and T.isGrass(p) and self.rng() < F.ENCOUNTER_RATE then
     self:encounter("grass")
   end
 end
@@ -563,7 +739,13 @@ function F:encounter(kind)
   local lv = pick.min
   if pick.max > pick.min then lv = pick.min + math.floor(self.rng() * (pick.max - pick.min + 1)) end
   self.lastEncounter = { species = pick.species, form = pick.form, level = lv, kind = kind }
-  self.message = ("A wild %s appeared! (Lv. %d)\nBattles arrive in step 7."):format(self:speciesName(pick.species), lv)
+  -- step 7: the battle screen (oras/Runtime.lua opens it; an empty party
+  -- skips it, as the game has no wild battles before the starter)
+  local ev = self.events
+  if ev then
+    ev.app = { kind = "battle" }
+    ev.battleRequest = { species = pick.species, form = pick.form or 0, level = lv, wild = kind }
+  end
   self.log[#self.log + 1] = ("encounter %s Lv%d in %s"):format(self:speciesName(pick.species), lv, self:zoneName(self.zone))
   return self.lastEncounter
 end
@@ -571,8 +753,10 @@ end
 -- input: { up, down, left, right, run (held), a (pressed) }
 function F:update(dt, input)
   if self.pending or not self.mat then return end
-  if self.events and self.events:busy() then self:stepActors(dt); self.events:update(dt, input); return end
+  if self.events and self.events:busy() then return self:eventFrame(dt, input) end
+  if self.wasBusy then self.wasBusy = nil; if self.onEventEnd then self.onEventEnd(self) end end
   if self.afterTrigger then return self:afterEvent() end
+  if self:checkScene() then return end
   if self.message then
     if input.a then self.message = nil end
     return
@@ -588,6 +772,8 @@ function F:update(dt, input)
     local v = F.DIRS[self.facing]
     local p = self:personAtTile(self.gx + v[1], self.gz + v[2])
     if p then return self:talkTo(p) end
+    local fu = self:furnitureAt(self.gx + v[1], self.gz + v[2])
+    if fu then return self:useFurniture(fu) end
   end
   for _, d in ipairs({ "up", "down", "left", "right" }) do
     if input[d] then
