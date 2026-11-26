@@ -201,6 +201,10 @@ E.NAMES["74D78DAD"] = "callEvent"     -- (event) run it, then come back
 -- SHARED_TEXT_BASE + member (member 47, the player's / rival's houses ->
 -- 253; the house zones' own banks hold blanks for those lines)
 E.SHARED_TEXT_BASE = 206
+-- 0473BE4E: one coordinate a call; Littleroot's arrival (9880) makes three
+-- -- 3123, 100, 1809 = world z, ?, x: the player at tile (100, 173) inside
+-- the truck (oras/field/Truck.lua)
+E.NAMES["0473BE4E"] = "placePlayer"
 E.NAMES["21D6FFB6"] = "warp"          -- (zone, x, ?, y, ?) "H-help me!" -> Route 101 100,154
 
 -- message(line, 0, speaker, box, 0, bank): a non-zero 6th arg reads the line
@@ -417,6 +421,16 @@ function E:native(idx, args, vm)
     return 0
   elseif name == "warp" then
     self.warpTo = { zone = args[1], x = args[2], y = args[4] }
+    return 0
+  elseif name == "placePlayer" then
+    self.placeVals = self.placeVals or {}
+    local pv = self.placeVals
+    pv[#pv + 1] = args[1] or 0
+    if #pv == 3 then
+      local TILE = 18
+      self.placements[#self.placements + 1] = { id = 255, x = math.floor(pv[3] / TILE), y = math.floor(pv[1] / TILE) }
+      self.placeVals = nil
+    end
     return 0
   elseif name == "addItem" then
     if self.opts.addItem then self.opts.addItem(args[1], args[2] or 1) end

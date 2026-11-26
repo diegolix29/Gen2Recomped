@@ -930,6 +930,10 @@ function Host:_drawWorld()
   if self.camMode ~= "first" then
     self:_drawCharacter(self.playerMember, Mat4.mul(Mat4.translate(px, py, pz), Mat4.rotateY(yaw)), self.marker, slot, frame)
   end
+  -- a new game's moving truck at Littleroot (oras/field/Truck.lua)
+  local okT, errT = pcall(require("oras.field.Truck").draw, self, vp)
+  if not okT then self.truckError = tostring(errT) end
+  g.setShader(self.shader)
   g.pop()
   g.setColor(1, 1, 1, 1)
   g.draw(self.canvas, 0, 0, 0, 1 / (self.rs or 1), 1 / (self.rs or 1))
@@ -1076,6 +1080,14 @@ function Host:debugDump()
     w("boot: stage %s (%s), demo %s frame %s, loading %s, load error %s", tostring(b.stage), tostring(b.sub),
       tostring(p and p.member), tostring(p and math.floor(p.f)), tostring(b.loading), tostring(b.loadError))
     w("movie: %s", tostring(b.moviePath or b.movieNote))
+  end
+  do
+    local okT, Truck = pcall(require, "oras.field.Truck")
+    if okT and f then
+      w("truck: active %s, keys %s / %s, error %s", tostring(Truck.active(self)),
+        tostring(self.truckKeys and self.truckKeys.inside), tostring(self.truckKeys and self.truckKeys.outside),
+        tostring(self.truckError))
+    end
   end
   do
     local ev = f and f.events

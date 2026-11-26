@@ -384,12 +384,24 @@ function S:begin(eye, focus, fov, w, h, clear, up, near, far)
   self.drawn = {}
 end
 
+-- draw into a view someone else set up (the field's 3D pass: the truck at
+-- Littleroot, oras/field/Truck.lua): the stage shader, no clear
+function S:useView(vp)
+  local g = love.graphics
+  if self.shader == nil then
+    local ok, sh = pcall(g.newShader, require("oras.battle.BattleView").SHADER)
+    self.shader = ok and sh or false
+  end
+  self.vp = vp
+end
+
 -- set models in three passes (opaque, blended, additive), like the battle
 -- stage: list = { { name, matrix }, ... }
 function S:models(list)
   local g = love.graphics
   local View = require("oras.battle.BattleView")
   local sh = self.shader
+  if not sh then return end
   g.setShader(sh)
   sh:send("vp", "row", self.vp)
   for pass = 1, 3 do

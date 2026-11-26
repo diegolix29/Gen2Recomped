@@ -334,7 +334,12 @@ function F:stepActors(dt)
   if not ev then return end
   for _, pl in ipairs(ev.placements) do
     local a = self:actor(pl.id)
-    if a and a ~= self then a.x, a.y, a.mt, a.moving = pl.x, pl.y, nil, false end
+    if a and a ~= self then a.x, a.y, a.mt, a.moving = pl.x, pl.y, nil, false
+    elseif pl.id == 255 and not self.free then
+      -- the player put on a tile by the script (Littleroot's truck)
+      self.gx, self.gz = pl.x, pl.y
+      self.fromX, self.fromZ, self.t, self.moving = pl.x, pl.y, 1, false
+    end
   end
   ev.placements = {}
   for id, q in pairs(ev.moves) do
