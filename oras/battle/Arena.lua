@@ -291,8 +291,11 @@ function R.piece(files, opts)
         if anim and uvAnims and uvAnims[mat.mat] then used[mat.mat] = uvAnims[mat.mat] end
         local t = (not anim) and mat.uvt and H3d.uvMatrix(mat.uvt[1], mat.uvt[2], mat.uvt[3], mat.uvt[4], mat.uvt[5], mat.uvt[6]) or nil
         local v, idx = {}, {}
+        -- a combiner mesh's second uv set (raw: units 1 / 2 read it)
+        local uv1 = (mat.tev and mesh.vertices[1] and mesh.vertices[1].uv1) and {} or nil
         for i, b in ipairs(bind) do
           local vx = mesh.vertices[i]
+          if uv1 then local q = vx.uv1 or { 0, 0 }; uv1[#uv1 + 1], uv1[#uv1 + 2] = q[1] or 0, q[2] or 0 end
           local p = useRaw and vx.position or b.position
           local uv = vx.uv0 or { 0, 0 }
           uv = { uv[1] or 0, uv[2] or 0 }
@@ -313,7 +316,7 @@ function R.piece(files, opts)
             mat = mat.mat, kc = mat.kc, v = v, idx = idx, anim = anim,
             uvt = anim and (mat.uvt or { 0, 1, 1, 0, 0, 0 }) or nil,
             tev = mat.tev, tex1 = mat.tex1, tex2 = mat.tex2, wrap1 = mat.wrap1, wrap2 = mat.wrap2,
-            uvt1 = mat.uvt1, uvt2 = mat.uvt2,
+            uvt1 = mat.uvt1, uvt2 = mat.uvt2, uv1 = uv1,
             -- for skeletal animation (oras/demo): the source mesh, its model
             src = mesh, model = model, raw = useRaw or nil,
           }

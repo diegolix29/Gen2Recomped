@@ -41,6 +41,7 @@ local Layout = require("oras.ui.Layout")
 local Scene = require("oras.demo.Scene")
 local Player = require("oras.demo.Player")
 local Mat4 = require("oras.gfx.Mat4")
+local Navi = require("oras.demo.Navi")
 
 local B = {}
 B.__index = B
@@ -66,9 +67,20 @@ B.TITLE_LOOP = { 216, 3029 }
 B.TITLE_START = 3030
 -- where Birch's lines go: { demo frame the line appears at, line(s) };
 -- `hold` = the demo frame it waits at while lines remain
-B.TRUCK_LINES = { at = 150, hold = 360, lines = { 38, 39, 40, 41 } }
-B.WORLD_LINES = { at = 160, hold = 1120, lines = { 42, 43, 44, 45, 46, 47, 48 } }
-B.DOORS_LINES = { at = 130, hold = 505, lines = { 54, { 55, 56 }, 57, 58, 59, 60 } }
+-- demo 4 opens on the PokeNav Plus close up (camera 207, frames 0-90, the
+-- screen IntroNavi draws on: pokenavi_gamen01) -- Birch introduces himself
+-- there, then the cut to the truck's inside (camera 206)
+-- THE NEW-GAME INTRO, as the cartridge runs it: Birch on the 2D screen
+-- full size (lines 38-41, the Poke Ball, Azurill, 42), demo 4 (the screen
+-- now on the PokeNav Plus, the truck's inside), demo 5 (the Pokemon world,
+-- 43-48), demo 6 held on the PokeNav close up (B.NAV_HOLD: 49 "What about
+-- you?", the boy / girl portraits, the name, "So you're ...?", 54-56),
+-- then demo 6 on (the doors, 57-60) and demo 7 (the drive into Littleroot)
+B.TRUCK_LINES = { at = 0, lines = {} }
+B.WORLD_LINES = { at = 160, hold = 1120, lines = { 43, 44, 45, 46, 47, 48 } }
+B.DOORS_LINES = { at = 130, hold = 505, lines = { 57, 58, 59, 60 } }
+B.NAV_HOLD = 88                 -- demo 6: the PokeNav close up (camera 209, 0-91)
+B.NAV_STAGES = { truck = true, pick = true, name = true, confirmName = true, that = true, doors = true }
 -- the player in the arriving truck (demo 7, field units: ad15's truck)
 B.ARRIVE_EXTRA = 231            -- ad15_rs_truck_TRUCK_DUMMY (its record is variable-sized)
 
@@ -211,34 +223,38 @@ function B:enter(stage)
       end, "Loading the title...")
     else
       if self.titleFront then self.titleFront.f = 0 end
+      if self.titleBack then self.titleBack.f = 0 end
     end
-    self.pressed = nil
+    self.pressed, self.loopT = nil, nil
   elseif stage == "menu" then
     self.menuItems = {}
     if self.saved then self.menuItems[#self.menuItems + 1] = "continue" end
     for _, e in ipairs(B.MENU_ENTRIES) do self.menuItems[#self.menuItems + 1] = e[1] end
     self.menuCursor = 1
     self.menuNote = nil
+  elseif stage == "birch" then
+    self.navi = Navi.new(self.host)
+    self.navi.mode = "birch"
+    self.navi:play("base_in")
+    self.navi:play("odamaki_in")
+    -- the ball's burst and sparkles come with Azurill
+    self.navi.hidden = { ["16"] = true, ["18"] = true, h = true }
+    self.birchStep = "hello"
+    self:say({ 38, 39, 40, 41 })
+    self:loadIntro()
   elseif stage == "truck" then
-    self:job(function()
-      self.intro = {
-        truck = self:demo(B.INTRO.truck),
-        world = self:demo(B.INTRO.world),
-        doors = self:demo(B.INTRO.doors),
-      }
-      coroutine.yield()
-      local key = self.scene:loadMember(B.ARRIVE_EXTRA)
-      self.arriveExtra = key
-      self.intro.arrive = self:demo(B.INTRO.arrive, {
-        charScale = 1, playerAt = { -53, 12, -80 }, playerYaw = math.pi / 2,
-        extraModels = { { key } },
-      })
-    end, "Loading...")
-    self.lineStep = nil
+    self:loadIntro()
+    self.lineStep, self.sub = nil, nil
   elseif stage == "pick" then
     self.pickT = 0
-    self:say({ 49 })
+    self.pickAsked = nil
     self.pickQuestion = self:pages(B.BANK_BIRCH, 50)
+    local p = self.intro and self.intro.doors
+    if p then p.f = 0 end
+    if self.navi then self.navi.mode, self.navi.only = "birch", nil end
+  elseif stage == "that" then
+    if self.navi then self.navi.mode = "player" end
+    self:say({ 54, { 55, 56 } })
   elseif stage == "name" then
     self.nameMode = true
     self.keyRow, self.keyCol = 2, 1
@@ -257,11 +273,22 @@ end
 function B:update(dt, input)
   input = input or {}
   self.t = self.t + dt
-  self.stageT = self.stageT + dt
   self.scene.t = self.t
   if self.loading then return end
+  -- a stage's time counts from its resources being in (the title's press
+  -- guard must not run out while it loads)
+  self.stageT = self.stageT + dt
   local fn = self["update_" .. self.stage]
   if fn then fn(self, dt, input) end
+  -- the 2D screen ticks; on the PokeNav it is the placeholder's picture
+  local nv = self.navi
+  if nv then
+    nv:update(dt)
+    if B.NAV_STAGES[self.stage] and not self.loading then
+      local ok, tex = pcall(nv.render, nv)
+      require("oras.battle.BattleView").overrides[Navi.TEXTURE] = ok and tex or nil
+    end
+  end
 end
 
 function B:update_opening(dt, input)
@@ -325,6 +352,7 @@ end
 function B:update_title(dt, input)
   local back, front = self.titleBack, self.titleFront
   if back then back:update(dt) end
+  if self.loopT then self.loopT = self.loopT + dt end
   if front then
     front:update(dt)
     if not self.pressed and front.f > B.TITLE_LOOP[2] then
@@ -347,7 +375,16 @@ function B:update_title(dt, input)
     end
     return
   end
-  if self.stageT > 0.3 and (input.a or input.start or input.tap) then
+  if not (input.a or input.start or input.tap) then return end
+  -- during logo_in a press only skips to the PRESS START loop (the game's
+  -- title waits there); START / A then opens the menu
+  if front and front.f < B.TITLE_LOOP[1] then
+    front.f = B.TITLE_LOOP[1]
+    if back then back.f = B.TITLE_LOOP[1] end
+    self.loopT = 0
+    return
+  end
+  if self.stageT > 0.3 and (self.loopT or 1) > 0.3 then
     self.pressed = 0
     if front then front.f = B.TITLE_START end
   end
@@ -403,7 +440,35 @@ end
 
 function B:startNew()
   self.name = ""
-  self:enter("truck")
+  self:enter("birch")
+end
+
+-- the intro's demos, loaded once (the first stage that needs them)
+function B:loadIntro()
+  if self.intro or self.introLoading then return end
+  self.introLoading = true
+  self:job(function()
+    self.intro = {
+      truck = self:demo(B.INTRO.truck),
+      world = self:demo(B.INTRO.world),
+      doors = self:demo(B.INTRO.doors),
+    }
+    coroutine.yield()
+    local key = self.scene:loadMember(B.ARRIVE_EXTRA)
+    self.arriveExtra = key
+    self.intro.arrive = self:demo(B.INTRO.arrive, {
+      charScale = 1, playerAt = { -53, 12, -80 }, playerYaw = math.pi / 2,
+      extraModels = { { key } },
+    })
+  end, "Loading...")
+end
+
+-- does the player see one screen only (no keyboard on a second one)
+function B:singleScreen()
+  local ok, SS = pcall(require, "src.ui.SecondScreen")
+  if not ok then return not self.host.bottomOn end
+  local okM, m = pcall(SS.mode, self.host)
+  return (not okM) or m == "off" or m == "swap"
 end
 
 -- a demo with Birch's lines: play to `at`, talk (the demo goes on to
@@ -435,13 +500,57 @@ function B:update_truck(dt, input)
   end
 end
 
+-- Birch on the 2D screen, full size: his lines, the Poke Ball, Azurill
+function B:update_birch(dt, input)
+  local nv = self.navi
+  if self:talking() then return self:advance(input) end
+  if self.birchStep == "hello" then
+    if nv then nv:play("m_ball_in") end
+    self.birchStep = "ball"
+  elseif self.birchStep == "ball" then
+    if not nv or nv:done("m_ball_in") then
+      if nv then nv.hidden = {}; nv:play("pokemon") end
+      self:say({ 42 })
+      self.birchStep = "mon"
+    end
+  elseif self.birchStep == "mon" then
+    self:enter("truck")
+  end
+end
+
+-- demo 6 held on the PokeNav close up while Birch asks
+local function holdNav(self, dt)
+  local p = self.intro and self.intro.doors
+  if p and p.f < B.NAV_HOLD then
+    p:update(dt)
+    if p.f > B.NAV_HOLD then p.f = B.NAV_HOLD end
+    return false
+  end
+  return true
+end
+
+function B:pickAnim()
+  local nv = self.navi
+  if not nv then return end
+  nv:stop("select_male_00"); nv:stop("select_famale_00")
+  nv:play(self.female and "select_famale_00" or "select_male_00", true)
+end
+
 function B:update_pick(dt, input)
   self.pickT = self.pickT + dt
+  if not holdNav(self, dt) then return end
+  if not self.pickAsked then
+    self.pickAsked = true
+    self:say({ 49 })
+    return
+  end
   if self:talking() and not self.choice then
     self:advance(input)
     if not self:talking() then
       self.msg = table.concat(self.pickQuestion, "\n")
       self.choice = { options = { { "\226\153\130", 1 }, { "\226\153\128", 2 } }, cursor = self.female and 2 or 1 }
+      if self.navi then self.navi.mode = "select"; self.navi:play("cursol_ani", true) end
+      self:pickAnim()
     end
     return
   end
@@ -450,6 +559,7 @@ function B:update_pick(dt, input)
   if input.leftPressed or input.rightPressed or input.upPressed or input.downPressed then
     c.cursor = 3 - c.cursor
     self.female = c.cursor == 2
+    self:pickAnim()
   end
   local pick
   if input.tap then pick = Ui.hitYesNo(input.tap[1], input.tap[2]) end
@@ -457,8 +567,19 @@ function B:update_pick(dt, input)
   if pick then
     self.female = pick == 2
     self.host:setPlayer(nil, self.female)
+    if self.navi then
+      self.navi.female, self.navi.only = self.female, true
+      self.navi:play(self.female and "select_famale_01" or "select_male_01")
+    end
     self:enter("name")
   end
+end
+
+-- "Ah... I see!" / "You're THAT ...!" (the player on the PokeNav)
+function B:update_that(dt, input)
+  if self:talking() then return self:advance(input) end
+  self.stage, self.stageT, self.choice, self.msg = "doors", 0, nil, nil
+  self.lineStep = nil
 end
 
 function B:update_name(dt, input)
@@ -475,8 +596,8 @@ function B:update_confirmName(dt, input)
   if input.b then pick = 2 end
   if pick == 1 then
     self.host:setPlayer(self.name, self.female)
-    self.stage, self.stageT, self.choice, self.msg = "doors", 0, nil, nil
-    self.lineStep = nil
+    self.choice = nil
+    self:enter("that")
   elseif pick == 2 then
     self:enter("name")
   end
@@ -494,6 +615,7 @@ function B:update_arrive(dt, input)
   if p then p:update(dt) end
   if not p or p:done() or input.start then
     self.host.boot = nil
+    require("oras.battle.BattleView").overrides[Navi.TEXTURE] = nil
     self.host:startNewGame(self.name, self.female)
   end
 end
@@ -637,6 +759,11 @@ function B:draw3D(w, h)
     g.clear(0, 0, 0, 1, true, 1)
   elseif stage == "opening" then
     if not (self.opening and self.opening:draw3D(w, h)) then g.clear(0, 0, 0, 1, true, 1) end
+  elseif stage == "title" and self.titleFront and self.titleFront.f < B.TITLE_LOOP[1] then
+    -- logo_in (demo 2 frames 0-215): the logo forms in its own scene; the
+    -- backdrop (demo 85, its Groudon shown from 215) comes in with the white
+    -- flash at 215-221
+    if not self.titleFront:draw3D(w, h) then g.clear(0, 0, 0, 1, true, 1) end
   elseif stage == "title" or stage == "menu" then
     local drawn = self.titleBack and self.titleBack:draw3D(w, h)
     if not drawn then g.clear(0, 0, 0, 1, true, 1) end
@@ -645,8 +772,11 @@ function B:draw3D(w, h)
     local intro = self.intro or {}
     local p = (self.sub == "world") and intro.world or intro.truck
     if not (p and p:draw3D(w, h)) then g.clear(0, 0, 0, 1, true, 1) end
-  elseif stage == "pick" or stage == "name" or stage == "confirmName" then
-    self:drawPlayers(w, h)
+  elseif stage == "birch" then
+    g.clear(0, 0, 0, 1, true, 1)
+  elseif stage == "pick" or stage == "name" or stage == "confirmName" or stage == "that" then
+    local p = self.intro and self.intro.doors
+    if not (p and p:draw3D(w, h)) then self:drawPlayers(w, h) end
   elseif stage == "doors" then
     local p = self.intro and self.intro.doors
     if not (p and p:draw3D(w, h)) then g.clear(0, 0, 0, 1, true, 1) end
@@ -712,6 +842,10 @@ function B:drawTop(w, h)
     g.draw(self.video, ox, oy, 0, sw, 240 * s / math.max(1, vh))
   end
   if stage == "title" and self.titleFront then self.titleFront:drawLayouts(w, h) end
+  if stage == "birch" and self.navi then
+    -- the GBA-style screen: 400 x 240 like the top screen
+    self.navi:draw(ox, oy, s)
+  end
   -- the demo's fade
   local p = self:currentDemo()
   if p then
@@ -720,9 +854,12 @@ function B:drawTop(w, h)
   end
   if stage == "title" and self.confirm then self:drawConfirm(w, h) end
   if stage == "menu" then self:drawMenu(w, h) end
-  if stage == "name" and not self:talking() then self:drawNameTop(w, h) end
+  local single = self:singleScreen()
+  if stage == "name" and not self:talking() then
+    if single and self.nameMode then self:drawNameSingle(w, h) else self:drawNameTop(w, h) end
+  end
   if self.msg then Text.message(self.host:typed(self.msg), w, h) end
-  if stage == "pick" and self.choice and self.pickAnchor then
+  if false and stage == "pick" and self.choice and self.pickAnchor then
     local a = self.pickAnchor[self.female and 2 or 1]
     if a and a[1] then
       local x, y = a[1] / (self.host.rs or 1), a[2] / (self.host.rs or 1)
@@ -732,11 +869,9 @@ function B:drawTop(w, h)
       g.setColor(1, 1, 1, 1)
     end
   end
-  if self.choice and not self.host.bottomOn then
+  -- the boy / girl pick shows on the PokeNav's own portraits
+  if self.choice and stage ~= "pick" and (single or not self.host.bottomOn) then
     Ui.list(self.choice.options, self.choice.cursor, w, h)
-  end
-  if stage == "name" and self.nameMode and not self.host.bottomOn then
-    self:drawKeyboard(ox + 40 * s, oy + 60 * s, s * 0.75)
   end
   if self.loadError and self.showErrors then
     Text.print(self.loadError, ox + 8 * s, oy + 8 * s, 10 * s, Text.WHITE, 380 * s)
@@ -847,6 +982,24 @@ function B:drawNameTop(w, h)
     Text.print(shown, ox + 40 * s, oy + 104 * s, 20 * s, Text.INK, 320 * s, "center")
     Text.message(prompt, w, h)
   end
+end
+
+-- ONE SCREEN (SWAP / OFF): the keyboard takes the top screen (its 320 x
+-- 240 sheet centred) and the name being typed sits in the band above its
+-- rows, with the prompt
+function B:drawNameSingle(w, h)
+  local g = love.graphics
+  local ox, oy, s = Text.top(w, h)
+  g.setColor(0, 0, 0, 1)
+  g.rectangle("fill", ox, oy, 400 * s, 240 * s)
+  g.setColor(1, 1, 1, 1)
+  self:drawKeyboard(ox + 40 * s, oy, s)
+  local prompt = self.nameWarn or self:text(B.BANK_NAME, 0) or "Your name?"
+  local shown = self.name
+  if #self:utf8chars(self.name) < B.NAME_MAX and math.floor(self.t * 2) % 2 == 0 then shown = shown .. "_" end
+  Text.window(ox + 48 * s, oy + 4 * s, 304 * s, 44 * s, s)
+  Text.print(prompt, ox + 58 * s, oy + 8 * s, 11 * s, Text.INK, 284 * s)
+  Text.print(shown, ox + 48 * s, oy + 22 * s, 18 * s, Text.INK, 304 * s, "center")
 end
 
 function B:drawKeyboard(x, y, scale)

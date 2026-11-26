@@ -71,8 +71,11 @@ uniform float tevScale[12];
 uniform vec4 tevConst[6];
 uniform float tevBuf[8];      // stage 0-3: rgb, alpha buffer writes
 uniform vec4 tevBufInit;
+uniform float hasUV1;         // units 1 / 2 read the mesh's second uv set
+varying vec2 vUV1;
 #ifdef VERTEX
-vec4 position(mat4 t, vec4 p) { return vp * (model * p); }
+attribute vec2 UV1;
+vec4 position(mat4 t, vec4 p) { vUV1 = UV1; return vp * (model * p); }
 #endif
 #ifdef PIXEL
 vec4 source(int s, vec4 vc, vec4 t0, vec4 t1, vec4 t2, vec4 cst, vec4 prev, vec4 buf) {
@@ -136,8 +139,9 @@ vec4 effect(vec4 color, Image tex, vec2 uv, vec2 sc) {
   vec4 c;
   if (useTev > 0.5) {
     vec4 t0 = Texel(tex, xf(uv, uvA, uvB));
-    vec4 t1 = Texel(tex1, xf(uv, uvA1, uvB1));
-    vec4 t2 = Texel(tex2, xf(uv, uvA2, uvB2));
+    vec2 uvm = hasUV1 > 0.5 ? vUV1 : uv;
+    vec4 t1 = Texel(tex1, xf(uvm, uvA1, uvB1));
+    vec4 t2 = Texel(tex2, xf(uvm, uvA2, uvB2));
     vec4 prev = color;
     vec4 buf = tevBufInit;
     vec4 nextBuf = tevBufInit;
@@ -340,6 +344,14 @@ function V.buildPiece(m, dynamic)
       if ok and mesh then
         pcall(mesh.setVertexMap, mesh, ms.idx)
         mesh:setTexture(tex)
+        -- the second uv set (the combiner's masks along a trail)
+        local hasUV1 = false
+        if ms.uv1 and #ms.uv1 >= 2 * #verts then
+          local uvs = {}
+          for i = 1, #verts do uvs[i] = { ms.uv1[i * 2 - 1], ms.uv1[i * 2] } end
+          local okA, am = pcall(love.graphics.newMesh, { { "UV1", "float", 2 } }, uvs, "triangles", "static")
+          if okA and am and pcall(mesh.attachAttribute, mesh, "UV1", am) then hasUV1 = true end
+        end
         local blend = ms.blend or "alpha"
         local solid = blend == "opaque"
         local function unitImage(name, wrap)
@@ -355,7 +367,8 @@ function V.buildPiece(m, dynamic)
           uvt = ms.anim and ms.uvt or nil, uv = ms.anim and m.uv and m.uv[ms.mat] or nil,
           pass = blend == "opaque" and 1 or (blend == "add" and 3 or 2),
           tev = ms.tev, img1 = unitImage(ms.tex1, ms.wrap1), img2 = unitImage(ms.tex2, ms.wrap2),
-          uvt1 = ms.uvt1, uvt2 = ms.uvt2,
+          uvt1 = ms.uvt1, uvt2 = ms.uvt2, hasUV1 = hasUV1 and 1 or 0,
+          texName = ms.tex, tex0 = tex,
           -- skeletal posing (oras/demo/Scene.lua)
           verts = dynamic and verts or nil, src = ms.src, model = ms.model, raw = ms.raw,
         }
@@ -429,12 +442,20 @@ local function sendTev(sh, it)
   sh:send("tevBufInit", tev.buffer)
 end
 
+-- textures drawn live by the game's code in place of a placeholder: name ->
+-- Image / Canvas (the intro's PokeNav Plus screen, pokenavi_gamen01)
+V.overrides = {}
+
 local function drawPiece(sh, list, matrix, pass, now)
   if not list then return end
   local g = love.graphics
   sh:send("model", "row", matrix)
   for _, it in ipairs(list) do
     if it.pass == pass then
+      if it.texName then
+        local ov = V.overrides[it.texName] or it.tex0
+        if ov and it.shown ~= ov then it.mesh:setTexture(ov); it.shown = ov end
+      end
       sh:send("kc", it.kc)
       sh:send("cutout", it.cutout)
       sh:send("solid", it.solid)
@@ -455,6 +476,7 @@ local function drawPiece(sh, list, matrix, pass, now)
         sh:send("uvA2", a2); sh:send("uvB2", b2)
         sh:send("tex1", it.img1 or whiteImage())
         sh:send("tex2", it.img2 or whiteImage())
+        sh:send("hasUV1", it.hasUV1 or 0)
         sendTev(sh, it)
         sh:send("useTev", 1)
       else

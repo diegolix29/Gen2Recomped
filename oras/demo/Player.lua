@@ -142,6 +142,26 @@ function P:load()
         local bytes = sc:member(motion)
         if bytes then Actor.addMotionPack(a, bytes, P.DEMO_MOTION + motion) end
       end
+      -- 0x22 [0, material anim, VISIBILITY anim, material anim, 0]: which
+      -- of the model's alternate parts show during the demo motion (Latias'
+      -- pm0381_00_BodySkin -- both drawn at once flicker as a double mesh)
+      if a and motion > 0 then
+        for _, q in ipairs(ops(self, 0x22)) do
+          if q.slot == r.slot and q.start == r.start then
+            local vm = u32(q.args, 2)
+            local vb = vm > 0 and sc:member(vm)
+            if vb and vb:sub(1, 4) == "BCH\0" then
+              local B, H = require("oras.ctr.Bch"), require("oras.ctr.H3d")
+              local ok, list = pcall(function()
+                local h = B.header(vb)
+                return H.visibilityAnimations(B.relocate(vb, h), h)
+              end)
+              a.visAnims = a.visAnims or {}
+              if ok and list and list[1] then a.visAnims[P.DEMO_MOTION + motion] = list[1] end
+            end
+          end
+        end
+      end
     end
   end
   for _, r in ipairs(ops(self, 0x02)) do
@@ -212,7 +232,10 @@ function P:camera()
   cur = cur or latest(self, 0x51, nil, f)
   local cam = cur and self.cams[u32(cur.args, 0)]
   if not cam then return nil end
-  local t = f - cur.start
+  -- whole frames: the game runs its demos at 30 fps and every pose
+  -- (skeletal sets, Pokemon motions) steps per frame; a camera sampled in
+  -- between made fast movers (Latios, the truck) jitter against it
+  local t = math.floor(f) - cur.start
   local eye, rot, fovy, near, far = CgfxCam.sample(cam, t)
   local focus, up = CgfxCam.aim(eye, rot)
   return eye, focus, fovy, near, far, up

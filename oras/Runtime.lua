@@ -1124,8 +1124,13 @@ function Host:debugDump()
   for i = math.max(1, #(f and f.log or {}) - 20), #(f and f.log or {}) do w("log: %s", f.log[i]) end
   -- every press keeps its own file (oras_debug_1.txt, _2 ...); the latest
   -- is also oras_debug.txt
-  self.debugCount = (self.debugCount or 0) + 1
-  local name = ("oras_debug_%d.txt"):format(self.debugCount)
+  -- numbered on from the files already there (a new run does not
+  -- overwrite the last one), with a screenshot of the same press
+  local n = self.debugCount or 0
+  repeat n = n + 1 until not love.filesystem.getInfo(("oras_debug_%d.txt"):format(n))
+  self.debugCount = n
+  local name = ("oras_debug_%d.txt"):format(n)
+  pcall(love.graphics.captureScreenshot, ("oras_debug_%d.png"):format(n))
   local body = table.concat(L, "\n") .. "\n"
   local ok = love.filesystem.write(name, body)
   love.filesystem.write("oras_debug.txt", body)

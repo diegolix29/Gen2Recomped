@@ -74,6 +74,16 @@ function Layout.load(rom, path, member, name, shared)
   return setmetatable({ pack = pack, lyt = lyt, name = name, images = {}, rects = {}, shared = others }, Layout)
 end
 
+-- a layout from an already opened darc pack (Darc.parse of an inflated
+-- part: the new-game intro's navi_screen lives in GARC a/2/6/9's "IG" pack)
+function Layout.fromPack(pack, name, shared)
+  local bytes = pack and (pack.files[name .. ".bclyt"] or pack.files[name])
+  if not bytes then return nil, "no layout " .. tostring(name) end
+  local lyt, err = Clyt.parse(bytes)
+  if not lyt then return nil, err end
+  return setmetatable({ pack = pack, lyt = lyt, name = name, images = {}, rects = {}, shared = shared or {} }, Layout)
+end
+
 -- a BCLAN of the layout's pack by name ("menu_bar_menu_open"), parsed once
 function Layout:anim(name)
   local pack = self.pack
@@ -120,6 +130,42 @@ local function posed(opts, name)
     end
   end
   return out
+end
+
+-- a material's animated buffer colour (CLMC targets 0-3: the combiner
+-- buffer colour; 4-27 the six constant colours, not drawn) from opts.anims
+local function posedBuffer(opts, matName)
+  local list = opts.anims
+  if not (list and matName) then return nil end
+  local out
+  for _, a in ipairs(list) do
+    local an, frame = a[1], a[2] or 0
+    local e = an and an.materials and an.materials[matName]
+    if e and e.CLMC then
+      for _, cv in pairs(e.CLMC) do
+        if cv.target <= 3 and (cv.index or 0) == 0 then
+          out = out or { 0, 0, 0, 0 }
+          out[cv.target + 1] = (Clan.sample(cv, frame) or 0) / 255
+        end
+      end
+    end
+  end
+  return out
+end
+
+local addShader
+local function bufferShader()
+  if addShader == nil then
+    local ok, sh = pcall(love.graphics.newShader, [[
+      uniform vec3 buf;
+      vec4 effect(vec4 color, Image tex, vec2 uv, vec2 sc) {
+        vec4 t = Texel(tex, uv);
+        return vec4(buf, t.a * color.a);
+      }
+    ]])
+    addShader = ok and sh or false
+  end
+  return addShader or nil
 end
 
 -- the pack's image by file name, decoded once (shared by every layout of
@@ -363,7 +409,20 @@ function Layout:drawPane(p, parentAlpha, opts)
     -- a white box); a material without maps is a plain vertex-colour fill
     local lost = not tex and mt and mt.maps and mt.maps[1] ~= nil
     if not lost then
-      quad(tex and tex.image, mt, { { L, T }, { L + w, T }, { L, T - h }, { L + w, T - h } }, uv, colours, alpha)
+      local pts = { { L, T }, { L + w, T }, { L, T - h }, { L + w, T - h } }
+      quad(tex and tex.image, mt, pts, uv, colours, alpha)
+      local buf = mt and mt.name and posedBuffer(opts, mt.name)
+      local sh = buf and (buf[1] + buf[2] + buf[3]) > 0.004 and bufferShader()
+      if sh then
+        local prevShader = g.getShader()
+        local bm, am = g.getBlendMode()
+        g.setShader(sh)
+        sh:send("buf", { buf[1], buf[2], buf[3] })
+        g.setBlendMode("add", "alphamultiply")
+        quad(tex and tex.image, mt, pts, uv, colours, alpha)
+        g.setBlendMode(bm, am)
+        g.setShader(prevShader)
+      end
     end
   elseif p.kind == "wnd1" then
     local sw, sh = p.w, p.h
