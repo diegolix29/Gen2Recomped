@@ -55,14 +55,23 @@ Layout.FLIP_V = false
 
 local WRAP = { [0] = "clamp", "repeat", "mirroredrepeat" }
 
-function Layout.load(rom, path, member, name)
+-- `shared` = { {path, member}, ... }: packs the layout's images may live in
+-- when its own pack has none of them (the game keeps a screen's images in
+-- another member -- a/0/1/9 0 for the name entry -- and the message windows
+-- in the common a/0/9/4 0)
+function Layout.load(rom, path, member, name, shared)
   local pack, err = Darc.load(rom, path, member or 0)
   if not pack then return nil, err end
   local bytes = pack.files[name .. ".bclyt"] or pack.files[name]
   if not bytes then return nil, "no layout " .. tostring(name) .. " in " .. path end
   local lyt, err2 = Clyt.parse(bytes)
   if not lyt then return nil, err2 end
-  return setmetatable({ pack = pack, lyt = lyt, name = name, images = {}, rects = {} }, Layout)
+  local others = {}
+  for _, sp in ipairs(shared or {}) do
+    local ok, o = pcall(Darc.load, rom, sp[1], sp[2] or 0)
+    if ok and o then others[#others + 1] = o end
+  end
+  return setmetatable({ pack = pack, lyt = lyt, name = name, images = {}, rects = {}, shared = others }, Layout)
 end
 
 -- a BCLAN of the layout's pack by name ("menu_bar_menu_open"), parsed once
@@ -128,7 +137,12 @@ end
 
 function Layout:texture(index)
   local file = self.lyt.textures[index]
-  return file and Layout.packImage(self.pack, file)
+  if not file then return nil end
+  if self.pack.files[file] then return Layout.packImage(self.pack, file) end
+  for _, o in ipairs(self.shared or {}) do
+    if o.files[file] then return Layout.packImage(o, file) end
+  end
+  return nil
 end
 
 -- texture of a material (map 1) + its UV transform
@@ -345,7 +359,12 @@ function Layout:drawPane(p, parentAlpha, opts)
     local uv = p.uvs[1] or { { 0, 0 }, { 1, 0 }, { 0, 1 }, { 1, 1 } }
     local pic = opts.picture and opts.picture[p.name]       -- caller image override
     if pic then tex, uv = { image = pic }, { { 0, 0 }, { 1, 0 }, { 0, 1 }, { 1, 1 } }; mt = nil end
-    quad(tex and tex.image, mt, { { L, T }, { L + w, T }, { L, T - h }, { L + w, T - h } }, uv, colours, alpha)
+    -- a picture whose image is in no pack the layout knows is left out (not
+    -- a white box); a material without maps is a plain vertex-colour fill
+    local lost = not tex and mt and mt.maps and mt.maps[1] ~= nil
+    if not lost then
+      quad(tex and tex.image, mt, { { L, T }, { L + w, T }, { L, T - h }, { L + w, T - h } }, uv, colours, alpha)
+    end
   elseif p.kind == "wnd1" then
     local sw, sh = p.w, p.h
     p.w, p.h = w, h

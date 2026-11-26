@@ -42,7 +42,13 @@ V.FORMAT = {
   { "VertexColor", "float", 4 },
 }
 
--- tex0 x vertex colour x kc, alpha test, live texture matrix
+-- tex0 x vertex colour x kc, alpha test, live texture matrix; or, for a
+-- material whose combiner reads texture units 1 / 2 (the demos' masked
+-- trails, drops and ripples: oras/battle/Arena.lua R.tev), the 3DS's own
+-- texture combiner -- six stages, each three sources through their operands
+-- into one of the PICA's combine ops, scaled, with the combiner buffer.
+-- Fragment lighting is not drawn: its primary colour reads as white, its
+-- secondary as black.
 V.SHADER = [[
 uniform mat4 vp;
 uniform mat4 model;
@@ -51,13 +57,118 @@ uniform float cutout;
 uniform float solid;
 uniform vec4 uvA;
 uniform vec2 uvB;
+uniform float useTev;
+uniform Image tex1;
+uniform Image tex2;
+uniform vec4 uvA1;
+uniform vec2 uvB1;
+uniform vec4 uvA2;
+uniform vec2 uvB2;
+uniform float tevSrc[36];     // stage * 6: rgb 0-2, alpha 0-2
+uniform float tevOp[36];
+uniform float tevCmb[12];     // stage * 2: rgb, alpha
+uniform float tevScale[12];
+uniform vec4 tevConst[6];
+uniform float tevBuf[8];      // stage 0-3: rgb, alpha buffer writes
+uniform vec4 tevBufInit;
 #ifdef VERTEX
 vec4 position(mat4 t, vec4 p) { return vp * (model * p); }
 #endif
 #ifdef PIXEL
+vec4 source(int s, vec4 vc, vec4 t0, vec4 t1, vec4 t2, vec4 cst, vec4 prev, vec4 buf) {
+  if (s == 0) return vc;
+  if (s == 1) return vec4(1.0);
+  if (s == 2) return vec4(0.0, 0.0, 0.0, 1.0);
+  if (s == 3) return t0;
+  if (s == 4) return t1;
+  if (s == 5) return t2;
+  if (s == 13) return buf;
+  if (s == 14) return cst;
+  return prev;
+}
+vec3 opRgb(int o, vec4 c) {
+  if (o == 1) return 1.0 - c.rgb;
+  if (o == 2) return vec3(c.a);
+  if (o == 3) return vec3(1.0 - c.a);
+  if (o == 4) return vec3(c.r);
+  if (o == 5) return vec3(1.0 - c.r);
+  if (o == 8) return vec3(c.g);
+  if (o == 9) return vec3(1.0 - c.g);
+  if (o == 12) return vec3(c.b);
+  if (o == 13) return vec3(1.0 - c.b);
+  return c.rgb;
+}
+float opA(int o, vec4 c) {
+  if (o == 1) return 1.0 - c.a;
+  if (o == 2) return c.r;
+  if (o == 3) return 1.0 - c.r;
+  if (o == 4) return c.g;
+  if (o == 5) return 1.0 - c.g;
+  if (o == 6) return c.b;
+  if (o == 7) return 1.0 - c.b;
+  return c.a;
+}
+vec3 combine3(int m, vec3 a, vec3 b, vec3 c) {
+  if (m == 1) return a * b;
+  if (m == 2) return a + b;
+  if (m == 3) return a + b - 0.5;
+  if (m == 4) return a * c + b * (1.0 - c);
+  if (m == 5) return a - b;
+  if (m == 6 || m == 7) return vec3(4.0 * dot(a - 0.5, b - 0.5));
+  if (m == 8) return a * b + c;
+  if (m == 9) return (a + b) * c;
+  return a;
+}
+float combine1(int m, float a, float b, float c) {
+  if (m == 1) return a * b;
+  if (m == 2) return a + b;
+  if (m == 3) return a + b - 0.5;
+  if (m == 4) return a * c + b * (1.0 - c);
+  if (m == 5) return a - b;
+  if (m == 8) return a * b + c;
+  if (m == 9) return (a + b) * c;
+  return a;
+}
+vec2 xf(vec2 uv, vec4 A, vec2 B) {
+  return vec2(uv.x * A.x + uv.y * A.z + B.x, uv.x * A.y + uv.y * A.w + B.y);
+}
 vec4 effect(vec4 color, Image tex, vec2 uv, vec2 sc) {
-  vec2 t = vec2(uv.x * uvA.x + uv.y * uvA.z + uvB.x, uv.x * uvA.y + uv.y * uvA.w + uvB.y);
-  vec4 c = Texel(tex, t) * color * kc;
+  vec4 c;
+  if (useTev > 0.5) {
+    vec4 t0 = Texel(tex, xf(uv, uvA, uvB));
+    vec4 t1 = Texel(tex1, xf(uv, uvA1, uvB1));
+    vec4 t2 = Texel(tex2, xf(uv, uvA2, uvB2));
+    vec4 prev = color;
+    vec4 buf = tevBufInit;
+    vec4 nextBuf = tevBufInit;
+    for (int i = 0; i < 6; i++) {
+      vec4 cst = tevConst[i];
+      vec4 s0 = source(int(tevSrc[i * 6 + 0] + 0.5), color, t0, t1, t2, cst, prev, buf);
+      vec4 s1 = source(int(tevSrc[i * 6 + 1] + 0.5), color, t0, t1, t2, cst, prev, buf);
+      vec4 s2 = source(int(tevSrc[i * 6 + 2] + 0.5), color, t0, t1, t2, cst, prev, buf);
+      vec4 a0 = source(int(tevSrc[i * 6 + 3] + 0.5), color, t0, t1, t2, cst, prev, buf);
+      vec4 a1 = source(int(tevSrc[i * 6 + 4] + 0.5), color, t0, t1, t2, cst, prev, buf);
+      vec4 a2 = source(int(tevSrc[i * 6 + 5] + 0.5), color, t0, t1, t2, cst, prev, buf);
+      vec3 rgb = combine3(int(tevCmb[i * 2] + 0.5),
+        opRgb(int(tevOp[i * 6 + 0] + 0.5), s0), opRgb(int(tevOp[i * 6 + 1] + 0.5), s1),
+        opRgb(int(tevOp[i * 6 + 2] + 0.5), s2));
+      float al = combine1(int(tevCmb[i * 2 + 1] + 0.5),
+        opA(int(tevOp[i * 6 + 3] + 0.5), a0), opA(int(tevOp[i * 6 + 4] + 0.5), a1),
+        opA(int(tevOp[i * 6 + 5] + 0.5), a2));
+      vec4 outc = clamp(vec4(rgb * tevScale[i * 2], al * tevScale[i * 2 + 1]), 0.0, 1.0);
+      // the combiner buffer: stage i's output reaches stage i + 2 (the
+      // hardware's double buffering, as Citra models it)
+      buf = nextBuf;
+      if (i < 4) {
+        if (tevBuf[i * 2] > 0.5) nextBuf.rgb = outc.rgb;
+        if (tevBuf[i * 2 + 1] > 0.5) nextBuf.a = outc.a;
+      }
+      prev = outc;
+    }
+    c = prev;
+  } else {
+    c = Texel(tex, xf(uv, uvA, uvB)) * color * kc;
+  }
   if (c.a <= cutout + 0.004) discard;
   c.a = mix(c.a, 1.0, solid);
   return c;
@@ -204,6 +315,13 @@ end
 function V:piece(key, m)
   self.pieces = self.pieces or {}
   if self.pieces[key] ~= nil then return self.pieces[key] or nil end
+  self.pieces[key] = V.buildPiece(m) or false
+  return self.pieces[key] or nil
+end
+
+-- an Arena.piece -> draw list (also the intro's cutscene models,
+-- oras/demo/Scene.lua); nil when nothing drawable
+function V.buildPiece(m, dynamic)
   local list = {}
   local imgs = {}
   for _, ms in ipairs(m.meshes or {}) do
@@ -218,23 +336,33 @@ function V:piece(key, m)
     if data and imgs[ik] == nil then imgs[ik] = newImage(data, ms.wrapU, ms.wrapV, WRAP_PICA) or false end
     local tex = imgs[ik]
     if #verts >= 3 and tex then
-      local ok, mesh = pcall(love.graphics.newMesh, V.FORMAT, verts, "triangles", "static")
+      local ok, mesh = pcall(love.graphics.newMesh, V.FORMAT, verts, "triangles", dynamic and "dynamic" or "static")
       if ok and mesh then
         pcall(mesh.setVertexMap, mesh, ms.idx)
         mesh:setTexture(tex)
         local blend = ms.blend or "alpha"
         local solid = blend == "opaque"
+        local function unitImage(name, wrap)
+          local d = name and m.images and m.images[name]
+          if not d then return nil end
+          local k = name .. "|" .. tostring(wrap and wrap[1]) .. "|" .. tostring(wrap and wrap[2])
+          if imgs[k] == nil then imgs[k] = newImage(d, wrap and wrap[1], wrap and wrap[2], WRAP_PICA) or false end
+          return imgs[k] or nil
+        end
         list[#list + 1] = {
           mesh = mesh, blend = blend, solid = solid and 1 or 0,
           cutout = ms.cutout or (solid and -1 or 0), kc = ms.kc or WHITE,
           uvt = ms.anim and ms.uvt or nil, uv = ms.anim and m.uv and m.uv[ms.mat] or nil,
           pass = blend == "opaque" and 1 or (blend == "add" and 3 or 2),
+          tev = ms.tev, img1 = unitImage(ms.tex1, ms.wrap1), img2 = unitImage(ms.tex2, ms.wrap2),
+          uvt1 = ms.uvt1, uvt2 = ms.uvt2,
+          -- skeletal posing (oras/demo/Scene.lua)
+          verts = dynamic and verts or nil, src = ms.src, model = ms.model, raw = ms.raw,
         }
       end
     end
   end
-  self.pieces[key] = #list > 0 and list or false
-  return self.pieces[key] or nil
+  return #list > 0 and list or nil
 end
 
 -- the live texture matrix of an animated mesh (lib/ORASArenaStage.lua animUV)
@@ -250,6 +378,57 @@ local function animUV(it, now)
   return { m.m11, -m.m12, m.m21, -m.m22 }, { m.m41, 1 - m.m42 }
 end
 
+-- a unit's texture matrix: its stored transform, its animated translation
+-- (x / y tracks) at time now, raw uvs in, LOVE's flipped v out
+local function unitUV(t, track, frames, now)
+  local H = require("oras.ctr.H3d")
+  if not t then return IDENT_A, IDENT_B end
+  local f = 0
+  if (frames or 0) > 0 then f = (now * V.ANIM_FPS) % frames end
+  local tx = track and tonumber(H.sampleCurve(track.x, f)) or t[5]
+  local ty = track and tonumber(H.sampleCurve(track.y, f)) or t[6]
+  local m = H.uvMatrix(t[1], t[2], t[3], t[4], tx, ty)
+  return { m.m11, -m.m12, m.m21, -m.m22 }, { m.m41, 1 - m.m42 }
+end
+
+local WHITE_IMAGE
+local function whiteImage()
+  if not WHITE_IMAGE then
+    local d = love.image.newImageData(1, 1)
+    d:setPixel(0, 0, 1, 1, 1, 1)
+    WHITE_IMAGE = love.graphics.newImage(d)
+  end
+  return WHITE_IMAGE
+end
+
+-- the combiner's uniforms of a mesh (sent once per draw)
+local function sendTev(sh, it)
+  local tev = it.tev
+  if not it.tevU then
+    local src, op, cmb, scl, cst = {}, {}, {}, {}, {}
+    for i, st in ipairs(tev.stages) do
+      for k = 1, 3 do
+        src[(i - 1) * 6 + k] = st.srcRgb[k]; src[(i - 1) * 6 + 3 + k] = st.srcA[k]
+        op[(i - 1) * 6 + k] = st.opRgb[k]; op[(i - 1) * 6 + 3 + k] = st.opA[k]
+      end
+      cmb[(i - 1) * 2 + 1], cmb[(i - 1) * 2 + 2] = st.cmbRgb, st.cmbA
+      scl[(i - 1) * 2 + 1], scl[(i - 1) * 2 + 2] = st.scaleRgb, st.scaleA
+      cst[i] = st.const
+    end
+    local buf = {}
+    for i = 1, 4 do buf[(i - 1) * 2 + 1], buf[(i - 1) * 2 + 2] = tev.bufRgb[i], tev.bufA[i] end
+    it.tevU = { src = src, op = op, cmb = cmb, scl = scl, cst = cst, buf = buf }
+  end
+  local u = it.tevU
+  sh:send("tevSrc", unpack(u.src))
+  sh:send("tevOp", unpack(u.op))
+  sh:send("tevCmb", unpack(u.cmb))
+  sh:send("tevScale", unpack(u.scl))
+  sh:send("tevConst", unpack(u.cst))
+  sh:send("tevBuf", unpack(u.buf))
+  sh:send("tevBufInit", tev.buffer)
+end
+
 local function drawPiece(sh, list, matrix, pass, now)
   if not list then return end
   local g = love.graphics
@@ -263,15 +442,32 @@ local function drawPiece(sh, list, matrix, pass, now)
       if it.uvt and it.uv then
         local ok, a, b = pcall(animUV, it, now)
         if ok then ua, ub = a, b end
+      elseif it.uvt then
+        ua, ub = unitUV(it.uvt, nil, 0, now)
       end
       sh:send("uvA", ua)
       sh:send("uvB", ub)
+      if it.tev then
+        local frames = it.uv and it.uv.frames or 0
+        local a1, b1 = unitUV(it.uvt1, it.uv and it.uv.u1, frames, now)
+        local a2, b2 = unitUV(it.uvt2, it.uv and it.uv.u2, frames, now)
+        sh:send("uvA1", a1); sh:send("uvB1", b1)
+        sh:send("uvA2", a2); sh:send("uvB2", b2)
+        sh:send("tex1", it.img1 or whiteImage())
+        sh:send("tex2", it.img2 or whiteImage())
+        sendTev(sh, it)
+        sh:send("useTev", 1)
+      else
+        sh:send("useTev", 0)
+      end
       if it.blend == "add" then g.setBlendMode("add", "alphamultiply")
       else g.setBlendMode("alpha", "alphamultiply") end
       g.draw(it.mesh)
     end
   end
 end
+
+V.drawPiece = drawPiece
 
 -- ------------------------------------------------------------ Pokemon
 
@@ -330,6 +526,7 @@ function V:drawActor(sh, Mat4, sideKey, mon, z, yaw, y)
   local s = Actor.scale(a)
   sh:send("model", "row", Mat4.mul(Mat4.translate(0, y, z), Mat4.mul(Mat4.rotateY(yaw), Mat4.scale(s, s, s))))
   sh:send("kc", WHITE)
+  sh:send("useTev", 0)
   sh:send("uvA", IDENT_A)
   sh:send("uvB", IDENT_B)
   -- the body (alpha-tested, depth written), then flames (additive)

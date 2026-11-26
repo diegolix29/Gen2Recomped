@@ -22,7 +22,7 @@ Host.__index = Host
 -- no-ops. NOT a catch-all __index: main.lua probes optional fields
 -- (Game.capturePath, Game.speedOverride ...) and must get nil for them, and
 -- the host's own data fields (self.field) must read nil until set.
-for _, k in ipairs({ "load", "resize", "textinput", "focus", "visible", "wheelmoved",
+for _, k in ipairs({ "load", "resize", "focus", "visible", "wheelmoved",
                      "mousereleased", "mousemoved", "touchmoved",
                      "touchreleased", "joystickadded", "joystickremoved", "restartWithMods",
                      "onResume", "recenterLookPointer" }) do
@@ -72,6 +72,7 @@ vec4 effect(vec4 color, Image tex, vec2 uv, vec2 sc) {
 }
 #endif
 ]]
+R.SHADER = SHADER
 
 local function mat4() return require("oras.gfx.Mat4") end
 
@@ -183,13 +184,24 @@ function Host:_load()
   -- the X menu's words (bank 133: POKeMON, POKeDEX, BAG, {player}, SAVE,
   -- OPTIONS)
   pcall(function() self.menuText = Text.bank(game:member(133)) end)
+  -- any game text bank, decoded once (the boot / intro: 118 Birch, 38 the
+  -- CONTINUE plate, 39 the name entry, 123 PRESS START)
+  local gameBanks = {}
+  self.gameText = function(bank)
+    if not game then return nil end
+    if gameBanks[bank] == nil then
+      local ok, t = pcall(function() return Text.bank(game:member(bank)) end)
+      gameBanks[bank] = (ok and t) or false
+    end
+    return gameBanks[bank] or nil
+  end
   local banks = {}
   local itemNames
   local shared = GARC.open(self.rom, "a/0/2/9")
   local female = self.playerFemale
   self.field.events = require("oras.script.Events").new({
     log = self.field.log,
-    player = { name = female and "May" or "Brendan", female = female },
+    player = { name = self.playerName or (female and "May" or "Brendan"), female = female },
     script = function(zoneId)
       local bytes = zonePack and zonePack:member(zoneId)
       local parts = bytes and Z.unpack(bytes)
@@ -224,14 +236,28 @@ function Host:_load()
     -- the bag (oras/ui/Menu.lua): addItem natives, item counts
     addItem = function(id, n) self:addItem(id, n) end,
     itemCount = function(id) return self.bag[id] or 0 end,
+    -- where the field camera is now (a script's camera move starts there)
+    currentCamera = function() return self.lastCam end,
   })
   self.sharedPack = shared
   -- STORY PROGRESS: saved works / flags + where the player stands, written
   -- after every script that ran (R.STORY_FILE in the save dir); none = a
   -- new game, whose Littleroot scene (work 0x4082 = 0) is the moving truck
   self.field.onEventEnd = function(f) self:saveStory() end
-  local st = not os.getenv("ORAS_ZONE") and self:loadStory()
-  if st then
+  -- the cartridge's start: title screen, main menu, a new game's intro
+  -- (oras/demo/Boot.lua); ORAS_ZONE (a test aid) still drops straight into
+  -- the field
+  if os.getenv("ORAS_ZONE") then return self:newStory() end
+  self.boot = require("oras.demo.Boot").new(self)
+end
+
+-- CONTINUE: the saved story (works / flags, party, bag, where the player
+-- stood, their name and form)
+function Host:continueStory(st)
+  st = st or self:loadStory()
+  if not st then return self:newStory() end
+  do
+    if type(st.player) == "table" then self:setPlayer(st.player.name, st.player.female and true or false) end
     self.field.events:setStory(st)
     self.party = type(st.party) == "table" and st.party or {}
     self.bag = type(st.bag) == "table" and st.bag or {}
@@ -250,9 +276,49 @@ function Host:_load()
     end
     self.field.log[#self.field.log + 1] = ("story loaded: zone %s at %s,%s"):format(tostring(st.zone), tostring(st.x), tostring(st.z))
     self.field:go(st.zone, st.x, st.z)
-  else
-    self:newStory()
   end
+end
+
+-- NEW GAME, after Birch's intro: the name and form picked there, a fresh
+-- story, Littleroot (whose arrival scene plays from the game's script)
+function Host:startNewGame(name, female)
+  self:setPlayer(name, female)
+  self.playSeconds = 0
+  self:newStory()
+  self:saveStory()
+end
+
+-- the player's name and form: the field model, the scripts' {VAR1}
+function Host:setPlayer(name, female)
+  if name and name ~= "" then self.playerName = name end
+  if female ~= nil and female ~= self.playerFemale then
+    self.playerFemale = female
+    if self.players then
+      self.playerMember = female and self.players.female or self.players.male
+      self.chars = {}
+    end
+  end
+  local ev = self.field and self.field.events
+  if ev and ev.opts.player then
+    ev.opts.player.name = self.playerName or (self.playerFemale and "May" or "Brendan")
+    ev.opts.player.female = self.playerFemale
+  end
+end
+
+-- the field's shader (characters in the intro's sets too)
+function Host:fieldShader()
+  if self.shader == nil then
+    local ok, sh = pcall(love.graphics.newShader, SHADER)
+    self.shader = ok and sh or nil
+  end
+  return self.shader
+end
+
+-- heavy work for the boot screens: run in the loading coroutine (queued
+-- when one is already running -- Boot.new is called from inside one)
+function Host:runJob(fn, status)
+  self.jobQueue = self.jobQueue or {}
+  self.jobQueue[#self.jobQueue + 1] = { fn = fn, status = status }
 end
 
 R.STORY_FILE = "oras_story_%s.lua"
@@ -344,6 +410,12 @@ function Host:applyOptions(opts)
   pcall(function() require("src.core.VideoMode").applyOptions(opts) end)
   pcall(function() require("src.core.FrameCap").applyOptions(opts) end)
   local female = opts.orasPlayer == "female" or (opts.orasPlayer == nil and os.getenv("ORAS_PLAYER") == "female")
+  -- the form picked in Birch's intro (saved in the story) stands until the
+  -- PLAYER option itself is changed
+  local want = opts.orasPlayer or os.getenv("ORAS_PLAYER") or "male"
+  local changed = want ~= self.appliedPlayerOption
+  self.appliedPlayerOption = want
+  if self.playerName and not changed then female = self.playerFemale end
   if female ~= self.playerFemale then
     self.playerFemale = female
     if self.players then
@@ -351,7 +423,9 @@ function Host:applyOptions(opts)
       self.chars = {}
     end
     local ev = self.field and self.field.events
-    if ev and ev.opts.player then ev.opts.player.name, ev.opts.player.female = female and "May" or "Brendan", female end
+    if ev and ev.opts.player then
+      ev.opts.player.name, ev.opts.player.female = self.playerName or (female and "May" or "Brendan"), female
+    end
   end
 end
 
@@ -381,6 +455,8 @@ function Host:saveStory()
   L[#L + 1] = "  bag = " .. R.literal(self.bag or {}, "  ") .. ","
   L[#L + 1] = "  box = " .. R.literal(self.box or {}, "  ") .. ","
   L[#L + 1] = ("  playSeconds = %d,"):format(math.floor(self.playSeconds or 0))
+  L[#L + 1] = "  player = " .. R.literal({ name = self.playerName or (self.playerFemale and "May" or "Brendan"),
+                                          female = self.playerFemale and true or false }, "  ") .. ","
   L[#L + 1] = "}"
   love.filesystem.write(self:storyFile(), table.concat(L, "\n") .. "\n")
 end
@@ -499,6 +575,32 @@ function Host:update(dt)
     return
   end
   if self.job then return self:_resume() end
+  -- queued boot loads (Host:runJob)
+  if self.jobQueue and #self.jobQueue > 0 then
+    local j = table.remove(self.jobQueue, 1)
+    self.status = j.status or "Loading..."
+    self.progress = nil
+    self.job = coroutine.create(j.fn)
+    return self:_resume()
+  end
+  -- the title screen / main menu / new game intro (oras/demo/Boot.lua)
+  if self.boot then
+    self.acc = self.acc + math.min(dt, 0.25)
+    while self.acc >= R.DT and self.boot do
+      self.acc = self.acc - R.DT
+      Input:step()
+      local tap = self.taps and table.remove(self.taps, 1)
+      local ok, err = pcall(self.boot.update, self.boot, R.DT, {
+        a = Input:wasPressed("a"), b = Input:wasPressed("b"), x = Input:wasPressed("x"),
+        start = Input:wasPressed("start"), tap = tap,
+        held = { up = Input:isDown("up"), b = Input:isDown("b"), x = Input:isDown("x") },
+        upPressed = Input:wasPressed("up"), downPressed = Input:wasPressed("down"),
+        leftPressed = Input:wasPressed("left"), rightPressed = Input:wasPressed("right"),
+      })
+      if not ok then self.boot = nil; return self:_fail("title / intro", err) end
+    end
+    return
+  end
   -- play time (the save screen's; kept in the story file)
   self.playSeconds = (self.playSeconds or 0) + math.min(dt, 0.25)
   local f = self.field
@@ -687,6 +789,16 @@ end
 
 -- eye, focus, fov, near plane for the current mode
 function Host:_camera(px, py, pz)
+  -- a script's camera (Events cameraSet / cameraMove: the arrival's pan)
+  local ev = self.field and self.field.events
+  local sc = ev and ev.cameraNow and ev:cameraNow()
+  if sc then return sc.eye, sc.focus, sc.fov, 20 end
+  local eye, focus, fov, near = self:_cameraOwn(px, py, pz)
+  self.lastCam = { eye = eye, focus = focus, fov = fov }
+  return eye, focus, fov, near
+end
+
+function Host:_cameraOwn(px, py, pz)
   local mode = self.camMode or "overhead"
   if mode == "overhead" then
     return { px, py + R.DIST * math.sin(R.PITCH), pz + R.DIST * math.cos(R.PITCH) }, { px, py + 20, pz }, R.FOV, 20
@@ -823,6 +935,20 @@ function Host:_drawWorld()
   g.draw(self.canvas, 0, 0, 0, 1 / (self.rs or 1), 1 / (self.rs or 1))
 end
 
+-- the title / intro sets (oras/demo/Boot.lua), into the same canvas
+function Host:_drawBoot()
+  local g = love.graphics
+  local w, h = self.mainW or g.getWidth(), self.mainH or g.getHeight()
+  self:_target(w, h)
+  g.push("all")
+  if self.depth then g.setCanvas({ self.canvas, depthstencil = self.depth })
+  else g.setCanvas({ self.canvas, depthstencil = true }) end
+  self.boot:draw3D(self.cw, self.ch)
+  g.pop()
+  g.setColor(1, 1, 1, 1)
+  g.draw(self.canvas, 0, 0, 0, 1 / (self.rs or 1), 1 / (self.rs or 1))
+end
+
 -- step 7: the battle stage, into the same canvas as the field
 function Host:_drawBattle()
   local g = love.graphics
@@ -943,6 +1069,22 @@ function Host:debugDump()
   local L = {}
   local function w(...) L[#L + 1] = string.format(...) end
   w("ORAS debug %s, %s", os.date("%Y-%m-%d %H:%M:%S"), self.version)
+  w("player: %s (%s)", tostring(self.playerName), self.playerFemale and "May" or "Brendan")
+  if self.boot then
+    local b = self.boot
+    local p = b.currentDemo and b:currentDemo()
+    w("boot: stage %s (%s), demo %s frame %s, loading %s, load error %s", tostring(b.stage), tostring(b.sub),
+      tostring(p and p.member), tostring(p and math.floor(p.f)), tostring(b.loading), tostring(b.loadError))
+    w("movie: %s", tostring(b.moviePath or b.movieNote))
+  end
+  do
+    local ev = f and f.events
+    local cam = ev and ev.cameraNow and ev:cameraNow()
+    if cam then
+      w("script camera: eye %.0f %.0f %.0f -> %.0f %.0f %.0f fov %.0f%s", cam.eye[1], cam.eye[2], cam.eye[3],
+        cam.focus[1], cam.focus[2], cam.focus[3], math.deg(cam.fov), ev.camAnim and " (moving)" or "")
+    end
+  end
   if f and f.mat then
     w("zone %d %s, matrix %d (%dx%d cells, area %s), tile %d,%d facing %s",
       f.zone or -1, f:zoneName(f.zone), f.mat.id, f.mat.width, f.mat.height, tostring(f.mat.area), f.gx, f.gz, f.facing)
@@ -980,8 +1122,14 @@ function Host:debugDump()
     end
   end
   for i = math.max(1, #(f and f.log or {}) - 20), #(f and f.log or {}) do w("log: %s", f.log[i]) end
-  local ok = love.filesystem.write("oras_debug.txt", table.concat(L, "\n") .. "\n")
-  local where = love.filesystem.getSaveDirectory() .. "/oras_debug.txt"
+  -- every press keeps its own file (oras_debug_1.txt, _2 ...); the latest
+  -- is also oras_debug.txt
+  self.debugCount = (self.debugCount or 0) + 1
+  local name = ("oras_debug_%d.txt"):format(self.debugCount)
+  local body = table.concat(L, "\n") .. "\n"
+  local ok = love.filesystem.write(name, body)
+  love.filesystem.write("oras_debug.txt", body)
+  local where = love.filesystem.getSaveDirectory() .. "/" .. name
   self.toast, self.toastT = ok and ("Saved " .. where) or "Could not write oras_debug.txt", 5
   print("ORAS debug written to " .. where)
 end
@@ -1005,7 +1153,7 @@ function Host:draw()
   g.push("all")
   g.origin()
   g.clear(0.08, 0.09, 0.12, 1)
-  local ok, err = pcall(self.battleView and self._drawBattle or self._drawWorld, self)
+  local ok, err = pcall((self.boot and self._drawBoot) or (self.battleView and self._drawBattle) or self._drawWorld, self)
   if not ok then self:_fail("draw", err) end
   g.pop()
   local w, h = mw, mh
@@ -1034,6 +1182,7 @@ function Host:_drawBottomScreen(SS, W, H)
   if mode == "inset" then SS.drawFrame(self) end
   SS.draw(self, function()
     local bw, bh = 256, 192
+    if self.boot then return self.boot:drawBottom(bw, bh) end
     local f = self.field
     local choice = f and f.events and f.events.choice
     local Ui = require("oras.ui.Ui")
@@ -1079,6 +1228,11 @@ end
 -- choices, toasts (and the battle's HUD in a battle)
 function Host:_drawTop(w, h, Text)
   local g = love.graphics
+  if self.boot and not self.error and not self.status then
+    local okB, errB = pcall(self.boot.drawTop, self.boot, w, h)
+    if not okB then self:_fail("title / intro draw", errB) end
+    return
+  end
   if self.battleView and not self.error then
     local okH, errH = pcall(self.battleView.drawHud, self.battleView, w, h, self.font, self.small)
     if not okH then self:_fail("battle hud", errH) end
@@ -1159,13 +1313,27 @@ end
 
 function Host:keypressed(key)
   if key == "escape" then return self:quit() end
+  -- the name entry takes the PC keyboard: letters arrive as text input,
+  -- Backspace / Enter edit and confirm; the arrows still move the sheet's
+  -- cursor
+  if self.boot and self.boot:wantsText() then
+    if self.boot:key(key) then return end
+    -- a key bound to a game button (A, B, the D-pad, START ...) is that
+    -- button on the on-screen keyboard, as the other generations' naming
+    -- screens work; its text input is dropped. Unbound letters type.
+    if Input.keyBindings and Input.keyBindings[key] then
+      if #key == 1 then self.boot.skipText = key end
+    elseif #key == 1 or key == "space" then
+      return
+    end
+  end
   if key == "f12" then return pcall(self.debugDump, self) end
   if key == "f1" then self.showDebug = not self.showDebug return end
   -- H: show / hide the bottom screen (2ND SCREEN = SWAP / CORNER), as L
   -- does on the Gen 4 / Gen 5 ports
   if key == "h" then pcall(require("src.ui.SecondScreen").toggle, self) return end
   -- F5: start the story over (the saved progress is replaced)
-  if key == "f5" and self.field and self.field.events then
+  if key == "f5" and self.field and self.field.events and not self.boot then
     pcall(self.newStory, self)
     self.toast, self.toastT = "New story", 2.5
     return
@@ -1179,6 +1347,7 @@ function Host:keypressed(key)
   Input:keypressed(key)
 end
 function Host:keyreleased(key) Input:keyreleased(key) end
+function Host:textinput(t) if self.boot then self.boot:textinput(t) end end
 
 -- TOUCH: a tap (mouse click or touch) on the bottom screen, in its own
 -- 256 x 192 space (SecondScreen.toLocal: SWAP / CORNER / TOP-BOTTOM /

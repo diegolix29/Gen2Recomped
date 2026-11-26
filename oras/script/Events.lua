@@ -86,6 +86,55 @@ E.NAMES = {
 
 E.ANSWER = 0x8010
 
+-- SCRIPT CAMERA (traced on Littleroot's arrival, shared event 9880, the
+-- new game's first scene): cameraSet(0, eye x, y, z, target x, y, z, fov,
+-- roll) places it at once, cameraGoal (same arguments) names where it goes,
+-- cameraMove(0, frames, ease, 0) moves there over that many frames (0 = a
+-- cut; 360 for the pan over the town), cameraReset() gives the camera back
+-- to the field. Numbers are 32-bit floats in game world units (18 a tile,
+-- the field's own: the pan ends over tile 100, 172 by the house).
+-- D2BE92AB follows each move (an apply; nothing to do here).
+E.NAMES["3E91BF6C"] = "cameraSet"
+E.NAMES["8AC7E782"] = "cameraGoal"
+E.NAMES["C63B48DA"] = "cameraMove"
+E.NAMES["D2BE92AB"] = "cameraApply"
+E.NAMES["DB16CBCE"] = "cameraReset"
+E.CAMERA_FPS = 30
+
+-- a cell's bits as an IEEE single
+function E.f32(v)
+  v = tonumber(v) or 0
+  if v < 0 then v = v + 4294967296 end
+  local sign = v >= 2147483648 and -1 or 1
+  local e = math.floor(v / 8388608) % 256
+  local m = v % 8388608
+  if e == 0 then return sign * m * 2 ^ -149 end
+  if e == 255 then return 0 end
+  return sign * (1 + m / 8388608) * 2 ^ (e - 127)
+end
+
+local function camOf(args)
+  local f = E.f32
+  local fov = f(args[8])
+  return { eye = { f(args[2]), f(args[3]), f(args[4]) }, focus = { f(args[5]), f(args[6]), f(args[7]) },
+           fov = math.rad((fov > 1 and fov < 120) and fov or 30) }
+end
+
+-- the script's camera now (nil = the field's own), advanced by update
+function E:cameraNow()
+  local a = self.camAnim
+  if a then
+    local t = math.max(0, math.min(1, a.t / math.max(1, a.frames)))
+    if a.ease ~= 0 then t = t * t * (3 - 2 * t) end
+    local function mix(p, q) return { p[1] + (q[1] - p[1]) * t, p[2] + (q[2] - p[2]) * t, p[3] + (q[3] - p[3]) * t } end
+    local cam = { eye = mix(a.from.eye, a.to.eye), focus = mix(a.from.focus, a.to.focus),
+                  fov = a.from.fov + (a.to.fov - a.from.fov) * t }
+    if t >= 1 then self.camera, self.camAnim = a.to, nil end
+    return cam
+  end
+  return self.camera
+end
+
 -- SCREENS A SCRIPT WAITS ON (step 7): the native pauses the script (like
 -- callEvent) and sets self.app; the runtime shows the screen and calls
 -- appDone, and the script carries on from the native.
@@ -392,6 +441,18 @@ function E:native(idx, args, vm)
                            noRun = true, scripted = true }
     if vm then vm.yieldNow = true end
     return 0
+  elseif name == "cameraSet" then self.camera, self.camAnim = camOf(args), nil; return 0
+  elseif name == "cameraGoal" then self.camGoal = camOf(args); return 0
+  elseif name == "cameraMove" then
+    local goal = self.camGoal
+    if goal then
+      local from = self:cameraNow() or (self.opts.currentCamera and self.opts.currentCamera())
+      local frames = tonumber(args[2]) or 0
+      if frames <= 0 or not from then self.camera, self.camAnim = goal, nil
+      else self.camAnim = { from = from, to = goal, frames = frames, t = 0, ease = args[3] or 0 } end
+    end
+    return 0
+  elseif name == "cameraReset" then self.camera, self.camAnim, self.camGoal = nil, nil, nil; return 0
   elseif name == "waitDone" then return 1
   elseif name then return 0
   end
@@ -546,11 +607,14 @@ function E:_after(r, why)
     return self:_after(self.vm:resume(E.STEPS))
   end
   self.vm = nil
+  -- the field takes its camera back when the event is over
+  self.camera, self.camAnim, self.camGoal = nil, nil, nil
   -- a box still up when the event ends stays until A (busy() says so)
   return self.shown > 0
 end
 
 function E:update(dt, input)
+  if self.camAnim then self.camAnim.t = self.camAnim.t + (dt or 0) * E.CAMERA_FPS end
   local c = self.choice
   if c and not c.done then
     input = input or {}

@@ -892,6 +892,124 @@ function H3D.materialAnimations(d, h)
   return out
 end
 
+-- SKELETAL ANIMATIONS of a BCH (the demos' sets, locators, doors, the
+-- field characters' cutscene motions; read from the dump 2026-11-25): an
+-- animation = name, flags, frame count, element pointer list + count; an
+-- element = name, u16 target, u8 primitive (7 = QuatTransform), pad, then
+--   u32 flags: bit 0 / 1 / 2 = translation / rotation / scale constant,
+--              bit 3 / 4 / 5 = translation / rotation / scale absent
+--   u32 scale, u32 rotation, u32 translation pointers
+-- A constant stream is the value itself (vec3, or quaternion x y z w); an
+-- animated one = f32 start, f32 end, u32, u32 values pointer, u32 count,
+-- one value a frame (Tropius' locator: 201 translations for frames 0-200).
+-- Returns { name, frames, bones = { [bone] = { s, r, t } } }, a stream =
+-- { const = {...} } or { start, values = { {...}, ... } }.
+local function quatStream(d, at, n, constant)
+  if not at or at == 0 then return nil end
+  if constant then
+    local v = {}
+    for i = 0, n - 1 do v[i + 1] = F(d, at + i * 4) end
+    return { const = v }
+  end
+  local start, vp, count = F(d, at), W(d, at + 12), W(d, at + 16) or 0
+  local values = {}
+  for k = 0, math.min(count, 100000) - 1 do
+    local v = {}
+    for i = 0, n - 1 do v[i + 1] = F(d, vp + (k * n + i) * 4) end
+    values[k + 1] = v
+  end
+  return { start = start, values = values }
+end
+
+function H3D.skeletalAnimations(d, h)
+  local out = {}
+  for _, a in ipairs(contentEntries(d, h, "skeletalAnimations")) do
+    local anim = { name = str(d, a), frames = F(d, a + 8), bones = {} }
+    local ep, ec = W(d, a + 12), W(d, a + 16) or 0
+    for k = 0, ec - 1 do
+      local e = W(d, ep + k * 4)
+      local prim = d:byte(e + 7)
+      if prim == 7 then
+        local flags = W(d, e + 8)
+        local function b(i) return math.floor(flags / 2 ^ i) % 2 == 1 end
+        anim.bones[str(d, e)] = {
+          s = not b(5) and quatStream(d, W(d, e + 12), 3, b(2)) or nil,
+          r = not b(4) and quatStream(d, W(d, e + 16), 4, b(1)) or nil,
+          t = not b(3) and quatStream(d, W(d, e + 20), 3, b(0)) or nil,
+        }
+      end
+    end
+    out[#out + 1] = anim
+  end
+  return out
+end
+
+-- a stream's value at frame f (linear between frames; quaternions
+-- normalized after the blend)
+function H3D.sampleStream(st, f)
+  if not st then return nil end
+  if st.const then return st.const end
+  local v = st.values
+  local n = #v
+  if n == 0 then return nil end
+  local x = (f or 0) - (st.start or 0)
+  if x <= 0 then return v[1] end
+  if x >= n - 1 then return v[n] end
+  local i = math.floor(x)
+  local t = x - i
+  local a, b = v[i + 1], v[i + 2]
+  local out = {}
+  if #a == 4 then
+    -- the shorter way round
+    local dot = a[1] * b[1] + a[2] * b[2] + a[3] * b[3] + a[4] * b[4]
+    local sgn = dot < 0 and -1 or 1
+    local len = 0
+    for k = 1, 4 do out[k] = a[k] + (b[k] * sgn - a[k]) * t; len = len + out[k] * out[k] end
+    len = math.sqrt(len)
+    if len > 0 then for k = 1, 4 do out[k] = out[k] / len end end
+  else
+    for k = 1, #a do out[k] = a[k] + (b[k] - a[k]) * t end
+  end
+  return out
+end
+
+-- local = T * R(quaternion x y z w) * S, column vectors, row-major table
+function H3D.quatLocal(s, q, t)
+  local x, y, z, w = q[1], q[2], q[3], q[4]
+  local sx, sy, sz = s[1], s[2], s[3]
+  return {
+    (1 - 2 * (y * y + z * z)) * sx, (2 * (x * y - z * w)) * sy, (2 * (x * z + y * w)) * sz, t[1],
+    (2 * (x * y + z * w)) * sx, (1 - 2 * (x * x + z * z)) * sy, (2 * (y * z - x * w)) * sz, t[2],
+    (2 * (x * z - y * w)) * sx, (2 * (y * z + x * w)) * sy, (1 - 2 * (x * x + y * y)) * sz, t[3],
+    0, 0, 0, 1,
+  }
+end
+
+-- a poser for a skeletal animation: frame -> skin, world (as H3D.poser's)
+function H3D.skeletalPoser(model, anim)
+  local inverseBind = {}
+  for i, bone in ipairs(model.bones) do inverseBind[i] = H3D.affineInverse(bone.world) end
+  return function(frame)
+    local world, skin, scales = {}, {}, {}
+    for i, bone in ipairs(model.bones) do
+      local el = anim and anim.bones[bone.name]
+      local localM, s = bone.localMatrix, bone.scale
+      if el then
+        s = H3D.sampleStream(el.s, frame) or bone.scale
+        local t = H3D.sampleStream(el.t, frame) or bone.translation
+        local q = H3D.sampleStream(el.r, frame)
+        if q then localM = H3D.quatLocal(s, q, t) else localM = H3D.localMatrix(s, bone.rotation, t) end
+      end
+      scales[i] = s
+      local parent = bone.parent >= 0 and world[bone.parent + 1]
+      if parent then localM = H3D.compensate(bone, localM, scales[bone.parent + 1]) end
+      world[i] = parent and matMul(parent, localM) or localM
+      skin[i] = matMul(world[i], inverseBind[i])
+    end
+    return skin, world
+  end
+end
+
 -- Visibility animations of a BCH: { name, frames, elements = { name ->
 -- { start, stop, values } } }, values[k] (1-based) the node's visibility at
 -- frame start + k - 1, held after the last one.  Element: name, target u16,

@@ -117,6 +117,27 @@ function A.load(rom, dex, form, shiny)
   end
   local prefix = (model.name or ""):match("^(pm%d+)") or "pm"
   local out = { dex = dex, model = model, meshes = {}, motions = {}, vis = {}, garc = g, base = base }
+  local lo, hi = A.buildMeshes(out, model, td, textures, prefix)
+  if #out.meshes == 0 then return nil, "no drawable meshes" end
+  -- feet on y = 0, centred on x / z (the bind pose's body bounds)
+  out.origin = { (lo[1] + hi[1]) / 2, lo[2], (lo[3] + hi[3]) / 2 }
+  -- the battle motions and the poser over the species' skeleton
+  local okPb, pb = pcall(g.member, g, base + 6)
+  out.motionPack = okPb and pb or nil
+  local okR, skeleton, motions = pcall(GfMotion.readPack, part(out.motionPack, 1))
+  if okR and skeleton and motions then
+    out.motions = motions
+    local names = {}
+    for i, b in ipairs(skeleton) do names[i] = b.name end
+    out.pose = H3d.poser(model, function(curve, f) return GfMotion.sample(curve, f) end, names)
+  end
+  out.size = A.posedSize(out)
+  return out
+end
+
+-- the drawn meshes of a model (its own textures, plus flame meshes) into
+-- out.meshes; returns the bind pose's body bounds lo, hi
+function A.buildMeshes(out, model, td, textures, prefix)
   local lo, hi = { math.huge, math.huge, math.huge }, { -math.huge, -math.huge, -math.huge }
   local images = {}
   for _, mesh in ipairs(model.meshes) do
@@ -159,20 +180,45 @@ function A.load(rom, dex, form, shiny)
       end
     end
   end
+  return lo, hi
+end
+
+-- THE CUTSCENE / BATTLE TRAINERS (GARC a/1/3/3, five members per character
+-- k from 5k: the model BCH with its textures, its face sheet, then three
+-- "BS" packs whose part 1 is a GF motion pack -- 5k + 2 the battle
+-- motions (ba01_toujyou intro, ba10_ball throw ...), 5k + 3 the champion
+-- / lose poses, 5k + 4 the demo motions (ad00_rs_opening_B = 27 for the
+-- opening's bike ride, ad10 / ad20 / ad80 ...)). The demos' op 0x3A names
+-- the character (4 rsbt0001 May, 5 rsbt0002 Brendan, 6 - 10 rsbt0003 /
+-- 0004 / 0005 / 0019 / 0024), 0x3D the motion in pack `which` (default the
+-- demo motions). Drawn in model units at its own origin (demo space).
+A.TRAINERS = "a/1/3/3"
+A.TRAINER_DEMO = 4
+function A.loadTrainer(rom, index, which)
+  local g = GARC.open(rom, A.TRAINERS)
+  if not g then return nil, "no " .. A.TRAINERS end
+  local base = index * 5
+  if base + 4 >= g.count then return nil, "no trainer " .. tostring(index) end
+  local md, mh = relocated(g:member(base))
+  if not md then return nil, "no trainer model" end
+  local model = H3d.models(md, mh)[1]
+  if not model then return nil, "no trainer model" end
+  local textures = H3d.textures(md, mh) or {}
+  local prefix = (model.name or ""):match("^(r?s?bt%d+)") or (model.name or ""):sub(1, 8)
+  local out = { dex = 0, model = model, meshes = {}, motions = {}, vis = {}, garc = g, base = base,
+                trainer = index, visAnims = setmetatable({}, { __index = function() return false end }) }
+  A.buildMeshes(out, model, md, textures, prefix)
   if #out.meshes == 0 then return nil, "no drawable meshes" end
-  -- feet on y = 0, centred on x / z (the bind pose's body bounds)
-  out.origin = { (lo[1] + hi[1]) / 2, lo[2], (lo[3] + hi[3]) / 2 }
-  -- the battle motions and the poser over the species' skeleton
-  local okPb, pb = pcall(g.member, g, base + 6)
-  out.motionPack = okPb and pb or nil
-  local okR, skeleton, motions = pcall(GfMotion.readPack, part(out.motionPack, 1))
+  out.origin = { 0, 0, 0 }
+  local okPb, pb = pcall(g.member, g, base + (which or A.TRAINER_DEMO))
+  local okR, skeleton, motions = pcall(GfMotion.readPack, part(okPb and pb or nil, 1))
   if okR and skeleton and motions then
     out.motions = motions
     local names = {}
     for i, b in ipairs(skeleton) do names[i] = b.name end
     out.pose = H3d.poser(model, function(curve, f) return GfMotion.sample(curve, f) end, names)
   end
-  out.size = A.posedSize(out)
+  out.size = { height = 170, span = 60, floor = 0 }
   return out
 end
 
@@ -185,7 +231,8 @@ end
 -- relative to the feet origin; nil when the motion is missing (bind pose)
 function A.frame(a, slot, f)
   local motion = a.motions[slot]
-  if not (motion and a.pose) then return nil end
+  local pose = (a.posers and a.posers[slot]) or a.pose
+  if not (motion and pose) then return nil end
   local n = A.frames(a, slot)
   f = math.floor(f) % n
   a.cache = a.cache or {}
@@ -193,7 +240,7 @@ function A.frame(a, slot, f)
   local hit = a.cache[slot][f]
   if hit ~= nil then return hit or nil, n end
   a.cache[slot][f] = false
-  local ok, skin, world = pcall(a.pose, motion, f)
+  local ok, skin, world = pcall(pose, motion, f)
   if not ok then return nil end
   local o = a.origin
   local frame = {}
@@ -279,6 +326,22 @@ function A.battleHeight(dex, height, span)
   local curve = math.max(0.04, size / A.HUMAN_M) ^ A.CURVE
   local relative = math.min(math.max(curve * aspect, (A.TINY[dex] or A.FLOOR) * aspect), A.LARGE[dex] or A.CEILING)
   return A.REFERENCE_CM * relative
+end
+
+-- A DEMO'S OWN MOTION (oras/demo: the title's Groudon / Kyogre, the
+-- intro's Tropius, Lairon, Taillow): a GARC a/1/5/2 GF motion pack (u32
+-- slot count 2, the skeleton, motion 0) played as motion `slot`, posed
+-- through its own skeleton's bone names
+function A.addMotionPack(a, bytes, slot)
+  local ok, skeleton, motions = pcall(GfMotion.readPack, bytes)
+  if not (ok and skeleton and motions and motions[0]) then return false end
+  a.motions[slot] = motions[0]
+  local names = {}
+  for i, b in ipairs(skeleton) do names[i] = b.name end
+  a.posers = a.posers or {}
+  a.posers[slot] = H3d.poser(a.model, function(curve, f) return GfMotion.sample(curve, f) end, names)
+  if a.cache then a.cache[slot] = nil end
+  return true
 end
 
 -- model cm -> stage cm

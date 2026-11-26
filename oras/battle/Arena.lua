@@ -121,6 +121,58 @@ function R.usesVertexColor(regs)
   return false
 end
 
+-- THE TEXTURE COMBINER (PICA TEV) of a material, from its fragment
+-- registers: six stages at 0xC0 0xC8 0xD0 0xD8 0xF0 0xF8, each +0 sources
+-- (rgb 3 x 4 bits, alpha 3 x 4 bits from bit 16), +1 operands (rgb 3 x 4
+-- bits, alpha 3 x 3 bits from bit 12), +2 combine (rgb bits 0-3, alpha
+-- 16-19), +3 constant colour (RGBA8), +4 scale (rgb bits 0-1, alpha 16-17;
+-- x1 x2 x4); 0xE0 bits 8-11 / 12-15 = stage 0-3 writes the combiner buffer
+-- (rgb / alpha), 0xFD the buffer's first colour. A stage the commands leave
+-- out passes the previous one on. Sources: 0 vertex colour, 1 / 2 fragment
+-- lighting (primary / secondary), 3-5 textures 0-2, 13 the buffer, 14 the
+-- constant, 15 the previous stage. nil when the material has no stages.
+function R.tev(regs)
+  if not (regs and regs[0xC0]) then return nil end
+  local function b(v, at, n) return math.floor(v / 2 ^ at) % 2 ^ n end
+  local function rgba(c)
+    return { b(c, 0, 8) / 255, b(c, 8, 8) / 255, b(c, 16, 8) / 255, b(c, 24, 8) / 255 }
+  end
+  local out = { stages = {} }
+  for i, base in ipairs(TEV) do
+    local src = regs[base] or 0x000F000F
+    local opd = regs[base + 1] or 0
+    local cmb = regs[base + 2] or 0
+    local col = regs[base + 3] or 0
+    local scl = regs[base + 4] or 0
+    out.stages[i] = {
+      srcRgb = { b(src, 0, 4), b(src, 4, 4), b(src, 8, 4) },
+      srcA = { b(src, 16, 4), b(src, 20, 4), b(src, 24, 4) },
+      opRgb = { b(opd, 0, 4), b(opd, 4, 4), b(opd, 8, 4) },
+      opA = { b(opd, 12, 3), b(opd, 15, 3), b(opd, 18, 3) },
+      cmbRgb = b(cmb, 0, 4), cmbA = b(cmb, 16, 4),
+      const = rgba(col),
+      scaleRgb = 2 ^ b(scl, 0, 2), scaleA = 2 ^ b(scl, 16, 2),
+    }
+  end
+  local e0 = regs[0xE0] or 0
+  out.bufRgb, out.bufA = {}, {}
+  for i = 0, 3 do out.bufRgb[i + 1], out.bufA[i + 1] = b(e0, 8 + i, 1), b(e0, 12 + i, 1) end
+  out.buffer = rgba(regs[0xFD] or 0)
+  return out
+end
+
+-- does a combiner read texture unit 1 or 2 (sources 4 / 5)?
+function R.tevUsesUnits(tev)
+  if not tev then return false end
+  for _, st in ipairs(tev.stages) do
+    for k = 1, 3 do
+      local a, c = st.srcRgb[k], st.srcA[k]
+      if a == 4 or a == 5 or c == 4 or c == 5 then return true end
+    end
+  end
+  return false
+end
+
 -- the looping texture animations in a pack's other files:
 -- { [material] = { frames, x, y, r } } or nil
 local function packUV(files)
@@ -140,6 +192,14 @@ local function packUV(files)
             mats[m].x, mats[m].y = el.x, el.y
             mats[m].frames = math.max(mats[m].frames or 0, tonumber(a.frames) or 0)
             any = true
+          elseif m and (el.target == H3d.TARGET.texCoord1Trans or el.target == H3d.TARGET.texCoord2Trans)
+              and (el.x ~= nil or el.y ~= nil) then
+            -- units 1 / 2 (the demos' masks sliding along a trail)
+            mats[m] = mats[m] or {}
+            local key = el.target == H3d.TARGET.texCoord1Trans and "u1" or "u2"
+            mats[m][key] = { x = el.x, y = el.y }
+            mats[m].frames = math.max(mats[m].frames or 0, tonumber(a.frames) or 0)
+            any = true
           elseif m and el.target == H3d.TARGET.texCoord0Rot and el.v ~= nil then
             mats[m] = mats[m] or {}
             mats[m].r = el.v
@@ -153,8 +213,10 @@ local function packUV(files)
   return any and mats or nil
 end
 
--- one stage BCH (+ its animation files) -> a piece
-function R.piece(files)
+-- one stage BCH (+ its animation files) -> a piece; opts.tev = combiner
+-- materials (units 1 / 2) for the demos' sets (battle stages keep the
+-- single-texture path for now)
+function R.piece(files, opts)
   local raw = files[1]
   local h, why = Bch.header(raw)
   if not h then return nil, why end
@@ -184,7 +246,19 @@ function R.piece(files)
       local regs = fragmentRegs(d, h, mt.paramsAt)
       local at = regs[0x104]
       local u = mt.uvTransform
+      local tev = R.tev(regs)
+      local multi = opts and opts.tev and R.tevUsesUnits(tev) or false
+      local units = mt.units or {}
+      local function unitUvt(k)
+        local t = units[k] and units[k].uvTransform
+        return t and { t.kind, t.sx, t.sy, t.rot, t.tx, t.ty } or nil
+      end
       mats[i] = {
+        tev = multi and tev or nil,
+        tex1 = multi and texKey(mt.textures[2]) or nil, tex2 = multi and texKey(mt.textures[3]) or nil,
+        wrap1 = units[2] and { units[2].wrapU, units[2].wrapV } or nil,
+        wrap2 = units[3] and { units[3].wrapU, units[3].wrapV } or nil,
+        uvt1 = multi and unitUvt(2) or nil, uvt2 = multi and unitUvt(3) or nil,
         tex = texKey(mt.textures[1]), blend = blendOf(regs[0x101]),
         cutout = at and at % 2 == 1 and (math.floor(at / 256) % 256) / 255 or nil,
         wrapU = mt.wrapU, wrapV = mt.wrapV, mat = mt.name,
@@ -213,7 +287,8 @@ function R.piece(files)
         -- an animated material keeps raw uvs (the shader applies the live
         -- matrix); others get the material's matrix and v flipped for LOVE
         local anim = uvAnims and mat.mat and mat.uvt and uvAnims[mat.mat] and true or nil
-        if anim then used[mat.mat] = uvAnims[mat.mat] end
+        if mat.tev then anim = true end
+        if anim and uvAnims and uvAnims[mat.mat] then used[mat.mat] = uvAnims[mat.mat] end
         local t = (not anim) and mat.uvt and H3d.uvMatrix(mat.uvt[1], mat.uvt[2], mat.uvt[3], mat.uvt[4], mat.uvt[5], mat.uvt[6]) or nil
         local v, idx = {}, {}
         for i, b in ipairs(bind) do
@@ -235,7 +310,12 @@ function R.piece(files)
         if #idx >= 3 then
           out.meshes[#out.meshes + 1] = {
             tex = mat.tex, blend = mat.blend, cutout = mat.cutout, wrapU = mat.wrapU, wrapV = mat.wrapV,
-            mat = mat.mat, kc = mat.kc, v = v, idx = idx, anim = anim, uvt = anim and mat.uvt or nil,
+            mat = mat.mat, kc = mat.kc, v = v, idx = idx, anim = anim,
+            uvt = anim and (mat.uvt or { 0, 1, 1, 0, 0, 0 }) or nil,
+            tev = mat.tev, tex1 = mat.tex1, tex2 = mat.tex2, wrap1 = mat.wrap1, wrap2 = mat.wrap2,
+            uvt1 = mat.uvt1, uvt2 = mat.uvt2,
+            -- for skeletal animation (oras/demo): the source mesh, its model
+            src = mesh, model = model, raw = useRaw or nil,
           }
         end
       end

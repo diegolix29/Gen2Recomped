@@ -58,9 +58,27 @@ code behind the mod loader and can switch to these later.
 
 Each step ends with something testable, like the DS imports did.
 
-Current order (2026-11-20): finish step 8 (UI) completely, then the start
-of the game (title, intro, name / gender, the new-game scenes from the
-game's own scripts), then the rest of step 7, then 9 and 10.
+Current order (2026-11-25, the user's): the start of the game first --
+title screen, main menu, a new game's intro (Birch, boy / girl, the name,
+the truck) into Littleroot's own arrival scene -- working before anything
+else; then the rest of step 8 (UI), the rest of step 7, then 9 and 10.
+
+**Boot / title / intro** (2026-11-25, second pass, untested in game): played
+from the game's own cutscene sequences. GARC `a/1/6/2` = 87 SESD demo
+scripts (`oras/demo/Seq.lua`: same container as the move timelines, its own
+command table, sizes solved over all 87 files); `oras/demo/Player.lua` plays
+one -- CGFX cameras + camera animations (`oras/ctr/CgfxCam.lua`), set models
+from `a/1/5/2`, Pokemon with their demo GF motion packs
+(`Actor.addMotionPack`), the player's field model, layouts with their BCLAN
+(the Game Freak logo #1119, the region's title logo #1127 / #1135), fades.
+`oras/demo/Boot.lua`: opening (demo 0 / 1) -> title (demo 85 / 86 backdrop
+under demo 2 / 3 logo layer; Up+B+X = the game's delete prompt) -> menu
+(title_upper: CONTINUE plate + MYSTERY GIFT / POKEMON LINK / LIVE
+COMPETITION, cursor_barN anims; no story = straight to the intro) -> intro
+(demo 4 truck + PokeNav, demo 5 the Pokemon world, boy / girl, name entry,
+demo 6 doors open, demo 7 truck into Littleroot) -> Littleroot event 9880.
+Not decoded yet: skeletal / visibility animations of the sets (bind pose),
+particles, lights, audio; DllSangoIntro's exact line timing (ARM code).
 
 0. **Foundation** (done): dump reader, `.code` decompression, RomFS census.
    Your dump: Alpha Sapphire, `CTR-P-ECLA`, program `000400000011C500`.
