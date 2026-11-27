@@ -49,6 +49,7 @@ B.__index = B
 B.BANK_BIRCH, B.BANK_MENU, B.BANK_NAME = 118, 38, 39
 B.NAME_MAX = 12
 B.FPS = 30
+B.MOVIE_GAIN = 0.38          -- 10^(-8.4/20): movie audio down to the game's stream level
 B.LAYOUTS = {
   titleUpper = { "a/0/6/9", 0, "title_upper" },
   titleLower = { "a/0/6/9", 0, "title_lower" },
@@ -65,6 +66,9 @@ B.INTRO = { truck = 4, world = 5, doors = 6, arrive = 7 }
 -- start_anime (3030-3049) when START is pressed
 B.TITLE_LOOP = { 216, 3029 }
 B.TITLE_START = 3030
+-- START on the title: sango_sound.bcsar sound 0x161 + the legend's cry
+B.PRESS_SE = "SEQ_SE_PRESSSTART"
+B.TITLE_CRY = { omegaruby = 383, alphasapphire = 382 }
 -- where Birch's lines go: { demo frame the line appears at, line(s) };
 -- `hold` = the demo frame it waits at while lines remain
 -- demo 4 opens on the PokeNav Plus close up (camera 207, frames 0-90, the
@@ -82,7 +86,13 @@ B.DOORS_LINES = { at = 130, hold = 505, lines = { 57, 58, 59, 60 } }
 B.NAV_HOLD = 88                 -- demo 6: the PokeNav close up (camera 209, 0-91)
 B.NAV_STAGES = { truck = true, pick = true, name = true, confirmName = true, that = true, doors = true }
 -- the player in the arriving truck (demo 7, field units: ad15's truck)
-B.ARRIVE_EXTRA = 231            -- ad15_rs_truck_TRUCK_DUMMY (its record is variable-sized)
+-- DEMO 7 IS THE STEP-OUT SHOT (2026-11-27): its sets are Littleroot's
+-- backdrop (229 ad15_rs_truck_BG1), the jet stream line + smoke in the sky
+-- (225-227 ad15_fx01_jetline / rekku_smokeM: Rayquaza's streak), the
+-- player's jump-off / look-up motion (235 May / 236 Brendan), truck 231,
+-- sky dome 1019 (cmn_sky_hiru), shadow 1018 + anim 234 (45-190); played by
+-- oras/field/Truck.lua when the player steps out of the truck
+B.SKY = { 0.55, 0.75, 0.95, 1 }
 
 -- the menu's bars on title_upper: { bar pane, its text pane, cursor anim }
 B.MENU_BARS = { { "q", "s", "title_upper_cursor_bar1" }, { "1q", "1i", "title_upper_cursor_bar2" },
@@ -213,6 +223,17 @@ function B:enter(stage)
     local ok, v = pcall(love.graphics.newVideo, self.moviePath)
     if ok and v then
       self.video = v
+      -- the movie plays its own soundtrack (Bgm.lua stops the title theme).
+      -- Its vorbis track is mastered ~8.4 dB hotter than the game's own
+      -- stream for the same 16 s clip (bgm_sg_demo_10: mean -19.1 dB vs
+      -- -10.7 dB, ffmpeg volumedetect), so it is turned down to match and
+      -- follows MUSIC VOL like the streams.
+      local src = v:getSource()
+      if src then
+        local okM, Music = pcall(require, "oras.audio.Music")
+        local lv = (okM and Music.level) and Music.level() or 1
+        src:setVolume(B.MOVIE_GAIN * lv)
+      end
       v:play()
     end
   elseif stage == "title" then
@@ -388,6 +409,10 @@ function B:update_title(dt, input)
   if self.stageT > 0.3 and (self.loopT or 1) > 0.3 then
     self.pressed = 0
     if front then front.f = B.TITLE_START end
+    -- the cartridge's start: PRESS START's sound and the version legend's
+    -- roar (Groudon 383 on Omega Ruby, Kyogre 382 on Alpha Sapphire)
+    self.host:sfx(B.PRESS_SE)
+    self.host:cry(B.TITLE_CRY[self.host.version] or B.TITLE_CRY.omegaruby, 0)
   end
 end
 
@@ -455,11 +480,11 @@ function B:loadIntro()
       doors = self:demo(B.INTRO.doors),
     }
     coroutine.yield()
-    local key = self.scene:loadMember(B.ARRIVE_EXTRA)
-    self.arriveExtra = key
+    -- demo 7 places everything itself since Seq reads op 0x70 right
+    -- (2026-11-27): truck 231 on slot 20, sky dome 1019 on slot 21 (y 370,
+    -- turned -15), Brendan's jump-off 236 + place; no hand-placed extras
     self.intro.arrive = self:demo(B.INTRO.arrive, {
       charScale = 1, playerAt = { -53, 12, -80 }, playerYaw = math.pi / 2,
-      extraModels = { { key } },
     })
   end, "Loading...")
 end
@@ -607,8 +632,24 @@ end
 function B:update_doors(dt, input)
   local intro = self.intro
   if playWithLines(self, intro and intro.doors, B.DOORS_LINES, dt, input) then
-    self.stage, self.stageT = "arrive", 0
+    -- the doors are open: the player gets control inside the truck
+    -- (oras/field/Truck.lua); demo 7 waits until they step out of it
+    local host = self.host
+    host.boot = nil
+    require("oras.battle.BattleView").overrides[Navi.TEXTURE] = nil
+    host:startNewGame(self.name, self.female)
+    host.truckArrive = self
   end
+end
+
+-- demo 7, started by oras/field/Truck.lua when the player leaves the truck;
+-- the field (and Mom's welcome) carries on when it ends
+function B:playArrive()
+  self.stage, self.stageT = "arrive", 0
+  self.msg, self.queue, self.choice = nil, nil, nil
+  local p = self.intro and self.intro.arrive
+  if p then p.f = 0 end
+  self.host.boot = self
 end
 
 function B:update_arrive(dt, input)
@@ -616,8 +657,7 @@ function B:update_arrive(dt, input)
   if p then p:update(dt) end
   if not p or p:done() or input.start then
     self.host.boot = nil
-    require("oras.battle.BattleView").overrides[Navi.TEXTURE] = nil
-    self.host:startNewGame(self.name, self.female)
+    self.host.truckArrive = nil
   end
 end
 
@@ -785,7 +825,7 @@ function B:draw3D(w, h)
     if not (p and p:draw3D(w, h)) then g.clear(0, 0, 0, 1, true, 1) end
   elseif stage == "arrive" then
     local p = self.intro and self.intro.arrive
-    if not (p and p:draw3D(w, h)) then g.clear(0, 0, 0, 1, true, 1) end
+    if not (p and p:draw3D(w, h, B.SKY)) then g.clear(0, 0, 0, 1, true, 1) end
   else
     g.clear(0, 0, 0, 1, true, 1)
   end

@@ -130,8 +130,12 @@ function C.parse(s)
       cam.viewType, cam.projType = u32(s, o + 0xB0), u32(s, o + 0xB4)
       local vp = o + 0xB8 + u32(s, o + 0xB8)
       local pp = o + 0xBC + u32(s, o + 0xBC)
-      if cam.viewType == 2 then cam.rot = { f32(s, vp + 4), f32(s, vp + 8), f32(s, vp + 12) }
-      else cam.target = { f32(s, vp + 4), f32(s, vp + 8), f32(s, vp + 12) } end
+      -- view block: type word, flags, then the vec3 (checked 2026-11-27 on
+      -- member 232, intro demo 7: 20000000 00000000 | 0 -pi/2 0 = a yaw to
+      -- the player; read one word early it became a -90 degree ROLL, and
+      -- 209-211's base matched their own curves only shifted by one)
+      if cam.viewType == 2 then cam.rot = { f32(s, vp + 8), f32(s, vp + 12), f32(s, vp + 16) }
+      else cam.target = { f32(s, vp + 8), f32(s, vp + 12), f32(s, vp + 16) } end
       if cam.projType == 0 then
         cam.near, cam.far, cam.aspect, cam.fovy = f32(s, pp + 4), f32(s, pp + 8), f32(s, pp + 12), f32(s, pp + 16)
       end

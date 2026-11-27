@@ -29,6 +29,7 @@ function M.setLevel(v)
 end
 
 function M.current() return cur and cur.label or nil end
+function M.level() return level end
 
 local function release(c)
   if c and c.src then pcall(c.src.stop, c.src) end
@@ -54,7 +55,7 @@ function M.play(rom, label, opts)
   local ok, src = pcall(love.audio.newQueueableSource, st.rate, 16, st.channels, M.BUFFERS)
   if not ok then M.lastError = tostring(src); cur = nil; return false end
   cur = { st = st, label = label, src = src, block = 0, skip = 0, gain = 1, rom = rom,
-          after = opts.after, loop = opts.loop ~= false and st.loop }
+          after = opts.after, loop = opts.loop == true or (opts.loop ~= false and st.loop) }
   M.lastError = nil
   apply()
   M.update(0)

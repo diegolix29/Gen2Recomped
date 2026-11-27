@@ -118,14 +118,28 @@ function T.model(raw)
       -- skipped and only the floor showed), like the field characters
       local unit = 1
       if tex == "projection_dummy" and mt.textures[2] and mt.textures[2] ~= "" then tex, unit = mt.textures[2], 2 end
-      if tex and tex ~= "projection_dummy" and model.nodeVisible[mesh.nodeIndex] ~= false then
+      local Arena = require("oras.battle.Arena")
+      local regs = mt and mt.paramsAt and Arena.fragmentRegs(d, h, mt.paramsAt) or {}
+      -- THE MATERIAL, read like the intro's sets (Arena.piece): blend from
+      -- reg 0x101, alpha test from 0x104, and the 3DS texture combiner when
+      -- it reads units 1 / 2. Before 2026-11-27 every field mesh was drawn
+      -- opaque with "alpha < 0.5 -> discard, else alpha = 1": the soft
+      -- shadows (chip_wood_shadow under and inside the trees, t101_a01 dark
+      -- fade along the town edge, chip_grass_edge fringes) came out as solid
+      -- black trunks, black blobs, a navy band and jagged black outlines.
+      local tev = Arena.tev(regs)
+      local multi = Arena.tevUsesUnits(tev)
+      local blend = next(regs) and Arena.blendOf(regs[0x101]) or "opaque"
+      local at = regs[0x104]
+      local cutout = at and at % 2 == 1 and (math.floor(at / 256) % 256) / 255 or nil
+      if multi then tex, unit = mt.textures[1], 1 end
+      if tex and (multi or tex ~= "projection_dummy") and model.nodeVisible[mesh.nodeIndex] ~= false then
         -- colour: the vertex colour only when the material's combiner reads
         -- it (tall grass carries black vertex colours it never uses), times
         -- the combiner's constant colour (oras/battle/Arena.lua's readers)
-        local Arena = require("oras.battle.Arena")
-        local regs = mt.paramsAt and Arena.fragmentRegs(d, h, mt.paramsAt) or {}
         local useVc = Arena.usesVertexColor(regs)
-        local kc = Arena.constColor(regs) or { 1, 1, 1, 1 }
+        -- (a combiner mesh keeps its constants in the combiner)
+        local kc = (not multi and Arena.constColor(regs)) or { 1, 1, 1, 1 }
         -- ...and a mesh whose "vertex colours" are not colours does not use
         -- them either: the tall grass (enc_grass, materials blc00-blc70 in
         -- the cell's second BCH) stores per-blade data there -- values 0 to
@@ -142,16 +156,21 @@ function T.model(raw)
         end
         local bind = H.bindPose(model, mesh)
         local u = unit > 1 and mt.units and mt.units[unit] and mt.units[unit].uvTransform or mt.uvTransform
-        local t = u and H.uvMatrix(u.kind, u.sx, u.sy, u.rot, u.tx, u.ty) or nil
+        -- a combiner mesh keeps RAW uvs: the shader applies each unit's
+        -- matrix (BattleView unitUV), as for the demos' sets
+        local t = (not multi) and u and H.uvMatrix(u.kind, u.sx, u.sy, u.rot, u.tx, u.ty) or nil
         local v, idx = {}, {}
+        local uv1 = (multi and mesh.vertices[1] and mesh.vertices[1].uv1) and {} or nil
         for i, b in ipairs(bind) do
           local vx = mesh.vertices[i]
           local p = b.position
           local uv = (unit > 1 and vx.uv1) or vx.uv0 or { 0, 0 }
           if t then uv = H.applyUV(t, { uv[1] or 0, uv[2] or 0 }) end
+          if uv1 then local q = vx.uv1 or { 0, 0 }; uv1[#uv1 + 1], uv1[#uv1 + 2] = q[1] or 0, q[2] or 0 end
           local c = (useVc ~= false and vx.color) or { 1, 1, 1, 1 }
           v[#v + 1], v[#v + 2], v[#v + 3] = p[1], p[2], p[3]
-          v[#v + 1], v[#v + 2] = uv[1] or 0, 1 - (uv[2] or 0)
+          if multi then v[#v + 1], v[#v + 2] = uv[1] or 0, uv[2] or 0
+          else v[#v + 1], v[#v + 2] = uv[1] or 0, 1 - (uv[2] or 0) end
           for k = 1, 4 do v[#v + 1] = math.max(0, math.min(1, (c[k] or 1) * (k < 4 and kc[k] or 1))) end
         end
         for _, sm in ipairs(mesh.submeshes) do
@@ -160,8 +179,25 @@ function T.model(raw)
         if #idx >= 3 then
           local wu = unit > 1 and mt.units and mt.units[unit] and mt.units[unit].wrapU or mt.wrapU
           local wv = unit > 1 and mt.units and mt.units[unit] and mt.units[unit].wrapV or mt.wrapV
-          out.meshes[#out.meshes + 1] = { tex = tex, wrapU = wu, wrapV = wv, v = v, idx = idx,
-                                          node = model.nodeNames and model.nodeNames[mesh.nodeIndex] }
+          local ms = { tex = tex, wrapU = wu, wrapV = wv, v = v, idx = idx,
+                       node = model.nodeNames and model.nodeNames[mesh.nodeIndex],
+                       blend = blend, cutout = cutout }
+          if multi then
+            local units = mt.units or {}
+            local function uvt(k)
+              local q = (k == 1 and mt.uvTransform) or (units[k] and units[k].uvTransform)
+              return q and { q.kind, q.sx, q.sy, q.rot, q.tx, q.ty } or { 0, 1, 1, 0, 0, 0 }
+            end
+            ms.tev, ms.uv1 = tev, uv1
+            ms.uvt, ms.uvt1, ms.uvt2 = uvt(1), uvt(2), uvt(3)
+            ms.tex1 = mt.textures[2] ~= "" and mt.textures[2] or nil
+            ms.tex2 = mt.textures[3] ~= "" and mt.textures[3] or nil
+            ms.wrap1 = units[2] and { units[2].wrapU, units[2].wrapV } or nil
+            ms.wrap2 = units[3] and { units[3].wrapU, units[3].wrapV } or nil
+            if ms.tex1 then out.names[ms.tex1] = true end
+            if ms.tex2 then out.names[ms.tex2] = true end
+          end
+          out.meshes[#out.meshes + 1] = ms
           out.names[tex] = true
         end
       end
@@ -254,7 +290,53 @@ function T.cell(rom, grId)
   end
   local okS, sh = pcall(T.shells, model)
   if okS then shells = sh end
-  return { id = grId, model = model, perm = T.permissions(parts[0]), heights = heights, shells = shells }
+  local okP, objects = pcall(T.placements, parts[3])
+  return { id = grId, model = model, perm = T.permissions(parts[0]), heights = heights, shells = shells,
+           objects = okP and objects or {} }
+end
+
+-- MAP OBJECTS (found 2026-11-27): GR part 3 places "BM" models (a/0/2/3)
+-- in the cell: u32 count, then 44-byte records
+--   u32 BM member, f32 scale x y z, f32 rotation x y z (degrees: 0 / 90 /
+--   180 / 270 about Y in the whole dump), f32 position x y z in WORLD units
+--   (the matrix's frame, the same as T.cellOrigin), u32 0
+-- Littleroot (GR 6): #5 t101_bm_trees at the cell centre (1800, 0, 3240) --
+-- the town's border trees, missing until then -- #2 / #7 house doors, #6
+-- the moving truck (oras/field/Truck.lua draws that one). 368 records in
+-- the dump, at most 8 a cell, every scale 1.
+T.BM_PATH = "a/0/2/3"
+T.RECORD = 44
+function T.placements(p)
+  local out = {}
+  if type(p) ~= "string" or #p < 4 then return out end
+  local B = require("oras.ctr.Bch")
+  local n = u32(p, 0)
+  for k = 0, n - 1 do
+    local o = 4 + k * T.RECORD
+    if o + T.RECORD > #p then break end
+    local function f(at) return B.f32 and B.f32(u32(p, o + at)) or 0 end
+    out[#out + 1] = { member = u32(p, o), sx = f(4), sy = f(8), sz = f(12),
+                      rx = f(16), ry = f(20), rz = f(24), x = f(28), y = f(32), z = f(36) }
+  end
+  return out
+end
+
+-- a BM member's model (part 0 BCH, textures named from the area pack like
+-- the terrain), cached per dump; nil when it has none
+function T.object(rom, member)
+  local st = state(rom)
+  st.bm = st.bm or assert(GARC.open(rom, T.BM_PATH))
+  st.bmModels = st.bmModels or {}
+  if st.bmModels[member] ~= nil then return st.bmModels[member] or nil end
+  st.bmModels[member] = false
+  local ok, d = pcall(st.bm.member, st.bm, member)
+  local parts = ok and Z.unpack(d)
+  local raw = parts and parts[0]
+  if raw and raw:sub(1, 4) == "BCH\0" then
+    local okM, m = pcall(T.model, raw)
+    if okM and m and #m.meshes > 0 then st.bmModels[member] = m end
+  end
+  return st.bmModels[member] or nil
 end
 
 -- BACK WALLS -- the Gen 4 / 5 method (src/render/Gen4Model.lua addBackWall)
@@ -300,7 +382,7 @@ function T.shells(model)
     -- only the buildings: meshes on house nodes (Littleroot: every house is
     -- one mesh on node "house1"; ground, grass, trees, shadows are other nodes)
     local node = (ms.node or ""):lower()
-    if T.isBuildingNode(node) then
+    if T.isBuildingNode(node) and not ms.tev and ms.blend ~= "alpha" and ms.blend ~= "add" then
       local v, idx = ms.v, ms.idx
       for k = 1, #idx - 2, 3 do
         local ks, ps = {}, {}
@@ -518,7 +600,14 @@ function T.matrix(rom, matrixId, progress)
     if c then
       local cell = T.cell(rom, c)
       cells[i] = cell or false
-      if cell then for name in pairs(cell.model.names) do names[name] = true end end
+      if cell then
+        for name in pairs(cell.model.names) do names[name] = true end
+        -- its map objects (border trees, doors), textured from the same area
+        for _, o in ipairs(cell.objects or {}) do
+          o.model = T.object(rom, o.member)
+          if o.model then for name in pairs(o.model.names) do names[name] = true end end
+        end
+      end
       done = done + 1
       if progress then progress(done, total + 1) end
     else

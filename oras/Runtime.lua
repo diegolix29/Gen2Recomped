@@ -284,6 +284,8 @@ end
 -- story, Littleroot (whose arrival scene plays from the game's script)
 function Host:startNewGame(name, female)
   self:setPlayer(name, female)
+  -- the truck (oras/field/Truck.lua) places the player again
+  self.truckPlaced, self.truckArrive = nil, nil
   self.playSeconds = 0
   self:newStory()
   self:saveStory()
@@ -494,7 +496,7 @@ function Host:_upload(mat)
   local T = require("oras.gfx.Terrain")
   local g = love.graphics
   -- release the previous matrix
-  self.draws, self.images, self.skipped, self.walls = {}, {}, {}, 0
+  self.draws, self.images, self.skipped, self.walls, self.objects = {}, {}, {}, 0, 0
   collectgarbage("collect")
   local images = {}
   local function image(name, wu, wv)
@@ -513,28 +515,79 @@ function Host:_upload(mat)
     return images[key] or nil
   end
   local Mat4 = mat4()
+  -- one terrain / map-object mesh -> a draw item in the intro's format
+  -- (oras/battle/BattleView.drawPiece): blend pass, alpha test, combiner
+  local WHITE = { 1, 1, 1, 1 }
+  local function item(ms)
+    local tex = image(ms.tex, ms.wrapU, ms.wrapV)
+    -- a combiner's unit 0 can be the run-time shadow projection: its
+    -- colour is multiplied by a zero constant, any image will do
+    if not tex and ms.tev then tex = image(ms.tex1 or "", ms.wrapU, ms.wrapV) end
+    if not tex then
+      self.skipped[ms.tex] = (self.skipped[ms.tex] or 0) + 1
+      return nil
+    end
+    local verts, v = {}, ms.v
+    for j = 0, #v / 9 - 1 do
+      local o = j * 9
+      verts[j + 1] = { v[o + 1], v[o + 2], v[o + 3], v[o + 4], v[o + 5], v[o + 6], v[o + 7], v[o + 8], v[o + 9] }
+    end
+    local ok, mesh = pcall(g.newMesh, R.FORMAT, verts, "triangles", "static")
+    if not (ok and mesh) then return nil end
+    if ms.idx then pcall(mesh.setVertexMap, mesh, ms.idx) end
+    mesh:setTexture(tex)
+    local hasUV1 = 0
+    if ms.uv1 and #ms.uv1 >= 2 * #verts then
+      local uvs = {}
+      for k = 1, #verts do uvs[k] = { ms.uv1[k * 2 - 1], ms.uv1[k * 2] } end
+      local okA, am = pcall(g.newMesh, { { "UV1", "float", 2 } }, uvs, "triangles", "static")
+      if okA and am and pcall(mesh.attachAttribute, mesh, "UV1", am) then hasUV1 = 1 end
+    end
+    local blend = ms.blend or "opaque"
+    local solid = blend == "opaque"
+    local w1, w2 = ms.wrap1 or {}, ms.wrap2 or {}
+    return {
+      mesh = mesh, blend = blend, solid = solid and 1 or 0,
+      cutout = ms.cutout or (solid and -1 or 0), kc = WHITE,
+      pass = solid and 1 or (blend == "add" and 3 or 2),
+      uvt = ms.tev and ms.uvt or nil, tev = ms.tev,
+      img1 = ms.tex1 and image(ms.tex1, w1[1], w1[2]) or nil,
+      img2 = ms.tex2 and image(ms.tex2, w2[1], w2[2]) or nil,
+      uvt1 = ms.uvt1, uvt2 = ms.uvt2, hasUV1 = hasUV1,
+    }
+  end
   local n = 0
   for i, cell in ipairs(mat.cells) do
     if cell then
       local ox, oz = T.cellOrigin(mat, i)
       local m = Mat4.translate(ox, 0, oz)
+      local list = {}
       for _, ms in ipairs(cell.model.meshes) do
-        local tex = image(ms.tex, ms.wrapU, ms.wrapV)
-        if not tex then
-          self.skipped = self.skipped or {}
-          self.skipped[ms.tex] = (self.skipped[ms.tex] or 0) + 1
-        end
-        if tex then
-          local verts, v = {}, ms.v
-          for j = 0, #v / 9 - 1 do
-            local o = j * 9
-            verts[j + 1] = { v[o + 1], v[o + 2], v[o + 3], v[o + 4], v[o + 5], v[o + 6], v[o + 7], v[o + 8], v[o + 9] }
+        local it = item(ms)
+        if it then list[#list + 1] = it end
+      end
+      -- map objects placed by the cell (Terrain.placements: border trees,
+      -- doors, Littleroot's moving truck), in world units. The truck is
+      -- drawn from its own record like the rest (oras/field/Truck.lua's
+      -- own loader came up empty: "object nil" in the user's F12). While
+      -- the player is inside it the whole town is hidden (Host:_drawWorld)
+      for _, o in ipairs(cell.objects or {}) do
+        local om = o.model
+        local isTruck = tostring(om and om.name or ""):find("truck", 1, true) ~= nil
+        if om then
+          local olist = {}
+          for _, ms in ipairs(om.meshes) do
+            -- additive door glows stay off (lit by the game at night only?)
+            if ms.blend ~= "add" then
+              local it = item(ms)
+              if it then olist[#olist + 1] = it end
+            end
           end
-          local ok, mesh = pcall(g.newMesh, R.FORMAT, verts, "triangles", "static")
-          if ok and mesh then
-            pcall(mesh.setVertexMap, mesh, ms.idx)
-            mesh:setTexture(tex)
-            self.draws[#self.draws + 1] = { mesh = mesh, model = m }
+          if #olist > 0 then
+            local mm = Mat4.mul(Mat4.translate(o.x or 0, o.y or 0, o.z or 0),
+              Mat4.mul(Mat4.rotateY(math.rad(o.ry or 0)), Mat4.scale(o.sx or 1, o.sy or 1, o.sz or 1)))
+            self.draws[#self.draws + 1] = { list = olist, model = mm, truck = isTruck or nil }
+            self.objects = (self.objects or 0) + 1
           end
         end
       end
@@ -551,11 +604,12 @@ function Host:_upload(mat)
           local okW, wall = pcall(g.newMesh, R.FORMAT, verts, "triangles", "static")
           if okW then
             wall:setTexture(tex)
-            self.draws[#self.draws + 1] = { mesh = wall, model = m }
+            list[#list + 1] = { mesh = wall, blend = "opaque", solid = 1, cutout = -1, kc = WHITE, pass = 1 }
             self.walls = (self.walls or 0) + 1
           end
         end
       end
+      if #list > 0 then self.draws[#self.draws + 1] = { list = list, model = m } end
       n = n + 1
       if n % 3 == 0 then coroutine.yield() end
     end
@@ -816,8 +870,61 @@ function Host:_camera(px, py, pz)
   local sc = ev and ev.cameraNow and ev:cameraNow()
   if sc then return sc.eye, sc.focus, sc.fov, 20 end
   local eye, focus, fov, near = self:_cameraOwn(px, py, pz)
+  eye = self:_fenceEye(px, py, pz, eye)
   self.lastCam = { eye = eye, focus = focus, fov = fov }
   return eye, focus, fov, near
+end
+
+-- THE CAMERA STAYS IN THE ROOM: the boom from the player's head to the eye
+-- is walked in short steps and stops before the first wall --
+--   * inside a new game's truck: the truck's box (oras/field/Truck.camBox:
+--     floor, side walls, cab end, roof AND the open back), every mode;
+--   * in 3RD person: solid map tiles (houses, fences, trees) below
+--     R.WALL_H above the player (the fixed overhead / tilt views look down
+--     over the roofs, as the game's camera does, and are left alone)
+R.WALL_H = 110
+function Host:_fenceEye(px, py, pz, eye)
+  local f = self.field
+  if not (f and f.mat and eye) then return eye end
+  local mode = self.camMode or "overhead"
+  local okT, Truck = pcall(require, "oras.field.Truck")
+  local box = okT and Truck.active(self) and Truck.inside(f) and Truck.camBox(f)
+  if not box and mode ~= "third" then return eye end
+  local T = require("oras.gfx.Terrain")
+  local sx, sy, sz = px, py + 25, pz
+  local dx, dy, dz = eye[1] - sx, eye[2] - sy, eye[3] - sz
+  local len = math.sqrt(dx * dx + dy * dy + dz * dz)
+  if len < 1 then return eye end
+  local steps = math.max(1, math.ceil(len / 3))
+  local keep = 1
+  for i = 1, steps do
+    local t = i / steps
+    local x, y, z = sx + dx * t, sy + dy * t, sz + dz * t
+    local hit
+    if box then
+      hit = x < box.x0 or x > box.x1 or z < box.z0 or z > box.z1 or y > box.y1 or y < box.y0
+    else
+      local gx, gz = math.floor(x / T.TILE), math.floor(z / T.TILE)
+      local p = T.perm(f.mat, gx, gz)
+      hit = (p == nil or T.solid(p)) and y < py + R.WALL_H
+    end
+    if hit then
+      -- a little short of the wall, so the near plane does not cut it
+      keep = math.max(0, (i - 1) / steps - 4 / len)
+      break
+    end
+  end
+  if keep >= 1 then return eye end
+  if keep * len >= 12 then return { sx + dx * keep, sy + dy * keep, sz + dz * keep } end
+  -- backed against a wall: look down from just over the head instead (a
+  -- small lean keeps the view direction off straight down)
+  local ey = sy + 28
+  local ez = sz + (dz >= 0 and -6 or 6)
+  if box then
+    ey = math.min(ey, box.y1 - 1)
+    ez = math.max(box.z0, math.min(box.z1, ez))
+  end
+  return { sx, ey, ez }
 end
 
 function Host:_cameraOwn(px, py, pz)
@@ -904,20 +1011,41 @@ function Host:_drawWorld()
   local eye, focus, fov, near = self:_camera(px, py, pz)
   local proj = Mat4.mul(Mat4.scale(1, -1, 1), Mat4.perspective(fov, w / h, near, 20000))
   local vp = Mat4.mul(proj, Mat4.lookAt(eye, focus, { 0, 1, 0 }))
+  -- inside a new game's truck only the truck's inside is drawn (the game
+  -- shows the box alone, not the town round it)
+  local Truck = require("oras.field.Truck")
+  local inTruck = Truck.active(self) and Truck.inside(f)
 
   g.push("all")
   if self.depth then g.setCanvas({ self.canvas, depthstencil = self.depth })
   else g.setCanvas({ self.canvas, depthstencil = true }) end
-  g.clear(0.55, 0.75, 0.95, 1, true, 1)
+  if inTruck then g.clear(0, 0, 0, 1, true, 1) else g.clear(0.55, 0.75, 0.95, 1, true, 1) end
   g.setDepthMode("lequal", true)
   g.setMeshCullMode("none")
+  g.setColor(1, 1, 1, 1)
+  -- the terrain and map objects: the intro's stage shader and passes
+  -- (oras/battle/BattleView.drawPiece, as oras/demo/Scene:models) --
+  -- opaque with depth writes now, blended / additive after the people
+  local View = require("oras.battle.BattleView")
+  if self.terrainShader == nil then
+    local ok, sh = pcall(g.newShader, View.SHADER)
+    self.terrainShader = ok and sh or false
+    if not ok then return self:_fail("terrain shader", sh) end
+  end
+  local tsh = self.terrainShader
+  local now = love.timer.getTime()
+  local function terrainPass(pass)
+    if not tsh or inTruck then return end
+    g.setShader(tsh)
+    tsh:send("vp", "row", vp)
+    g.setDepthMode("lequal", pass == 1)
+    for _, d in ipairs(self.draws) do View.drawPiece(tsh, d.list, d.model, pass, now) end
+    g.setDepthMode("lequal", true)
+    g.setBlendMode("alpha", "alphamultiply")
+  end
+  terrainPass(1)
   g.setShader(self.shader)
   self.shader:send("vp", "row", vp)
-  g.setColor(1, 1, 1, 1)
-  for _, d in ipairs(self.draws) do
-    self.shader:send("model", "row", d.model)
-    g.draw(d.mesh)
-  end
   -- the player: a red marker standing on the ground
   if not self.marker then
     self.marker = self:_box(0.85, 0.15, 0.15)
@@ -925,7 +1053,7 @@ function Host:_drawWorld()
   end
   local T = require("oras.gfx.Terrain")
   for _, p in ipairs(f.people or {}) do
-    if f:present(p) then
+    if f:present(p) and not inTruck then
     -- a script may be walking them (Field:stepActors): between tiles, walk / run cycle
     local tx, tz = f:personPos(p)
     local x, z = tx * T.TILE + T.TILE / 2, tz * T.TILE + T.TILE / 2
@@ -955,6 +1083,10 @@ function Host:_drawWorld()
   -- a new game's moving truck at Littleroot (oras/field/Truck.lua)
   local okT, errT = pcall(require("oras.field.Truck").draw, self, vp)
   if not okT then self.truckError = tostring(errT) end
+  -- soft shadows, grass fringes, edge fades (blended, no depth writes),
+  -- then additive
+  terrainPass(2)
+  terrainPass(3)
   g.setShader(self.shader)
   g.pop()
   g.setColor(1, 1, 1, 1)
@@ -1132,7 +1264,7 @@ function Host:debugDump()
     w("zone %d %s, matrix %d (%dx%d cells, area %s), tile %d,%d facing %s",
       f.zone or -1, f:zoneName(f.zone), f.mat.id, f.mat.width, f.mat.height, tostring(f.mat.area), f.gx, f.gz, f.facing)
     w("blocked: %s", tostring(f.blocked))
-    w("draws %d (back walls %d), people %d, warps %d", #(self.draws or {}), self.walls or 0, #(f.people or {}), #(f.warps or {}))
+    w("draws %d (back walls %d, map objects %d), people %d, warps %d", #(self.draws or {}), self.walls or 0, self.objects or 0, #(f.people or {}), #(f.warps or {}))
     local sk = {}
     for name, n in pairs(self.skipped or {}) do sk[#sk + 1] = name .. " x" .. n end
     table.sort(sk)

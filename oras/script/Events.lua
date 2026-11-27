@@ -206,6 +206,23 @@ E.SHARED_TEXT_BASE = 206
 -- the truck (oras/field/Truck.lua)
 E.NAMES["0473BE4E"] = "placePlayer"
 E.NAMES["21D6FFB6"] = "warp"          -- (zone, x, ?, y, ?) "H-help me!" -> Route 101 100,154
+-- 59008363() -> the player's gender, 0 boy / 1 girl (found 2026-11-27: the
+-- new-game script 9600 sets flags 518 605 606 608 999 on 0 and 517 604 607
+-- 609 998 on 1 -- whose house / Mom / rival show; 9880 asks it first).
+-- Unknown, it returned 0: May got Brendan's side (Mom from the right house)
+E.NAMES["59008363"] = "playerGender"
+
+-- Where a scene's people stand when it starts, for scenes whose own script
+-- never places them (the game code does). Littleroot arrival 9880: Mom
+-- (person 6, record at 100,175) walks 4 toward the player (boy: dir 3 / +x,
+-- girl: dir 2 / -x), talks, walks 4 back, then 1 up into the door 9880
+-- opens -- C0FE70B5(94,171) boy / (106,171) girl -- so she starts right
+-- under HER house door. Left at her record she walked to the rival's house.
+E.SCENE_PLACE = {
+  [9880] = function(female)
+    return { { id = 6, x = female and 106 or 94, y = 172 } }
+  end,
+}
 
 -- message(line, 0, speaker, box, 0, bank): a non-zero 6th arg reads the line
 -- from a shared bank -- 170 = story member 260, the "obtained / put in the
@@ -422,6 +439,8 @@ function E:native(idx, args, vm)
   elseif name == "warp" then
     self.warpTo = { zone = args[1], x = args[2], y = args[4] }
     return 0
+  elseif name == "playerGender" then
+    return (self.opts.player or {}).female and 1 or 0
   elseif name == "placePlayer" then
     self.placeVals = self.placeVals or {}
     local pv = self.placeVals
@@ -607,6 +626,12 @@ function E:_after(r, why)
     local event = self.pendingCall
     self.pendingCall = nil
     local child = self:_start(event)
+    local pre = E.SCENE_PLACE[event]
+    if pre then
+      for _, pl in ipairs(pre((self.opts.player or {}).female)) do
+        self.placements[#self.placements + 1] = pl
+      end
+    end
     if child then
       self.stack[#self.stack + 1] = self.vm
       self.vm = child

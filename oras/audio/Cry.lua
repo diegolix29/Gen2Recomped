@@ -35,11 +35,38 @@ C.SPECIES = 721
 local level = 1
 function C.setLevel(v) level = math.max(0, math.min(7, tonumber(v) or 7)) / 7 end
 
+-- WAVE ORDER (found 2026-11-27, after the title roar played the wrong cry):
+-- NOT "dex - 1". Each species' alternate-form cries follow its base cry:
+-- Mega cries are ~1.6 s waves right after their base (Venusaur k2 -> Mega
+-- k3; Charizard k6 -> X k7 / Y k8, similar to each other; Blastoise k11 ->
+-- k12; Beedrill k18 -> k19; Pidgeot k22 -> k23), so Pikachu = k30, and
+-- with the 40 Megas before it Kyogre = k421 (Primal k422), Groudon = k423
+-- (2.49 s), Rayquaza = k425 (2.50 s, the longest wave; Mega k426). No
+-- extra cries for Unown, Castform or Cosplay Pikachu (offsets check out).
+-- C.EXTRA = form cries after a species' base cry: the ORAS Megas + Primals.
+-- The other ~47 alternate-form cries (Gen 4-6 forms) are not placed yet, so
+-- species past the first unlisted form species may still be off.
+C.EXTRA = {
+  [3] = 1, [6] = 2, [9] = 1, [15] = 1, [18] = 1, [65] = 1, [80] = 1, [94] = 1, [115] = 1,
+  [127] = 1, [130] = 1, [142] = 1, [150] = 2, [181] = 1, [208] = 1, [212] = 1, [214] = 1,
+  [229] = 1, [248] = 1, [254] = 1, [257] = 1, [260] = 1, [282] = 1, [302] = 1, [303] = 1,
+  [306] = 1, [308] = 1, [310] = 1, [319] = 1, [323] = 1, [334] = 1, [354] = 1, [359] = 1,
+  [362] = 1, [373] = 1, [376] = 1, [380] = 1, [381] = 1, [382] = 1, [383] = 1, [384] = 1,
+  [428] = 1, [445] = 1, [448] = 1, [460] = 1, [475] = 1, [531] = 1, [719] = 1,
+}
+
+local before
 -- species / form -> the cry wave index k
 function C.index(species, form)
   species = tonumber(species) or 0
   if species < 1 or species > C.SPECIES then return nil end
-  return species - 1
+  if not before then
+    before = {}
+    local n = 0
+    for s = 1, C.SPECIES do before[s] = n; n = n + (C.EXTRA[s] or 0) end
+  end
+  form = math.max(0, math.min(tonumber(form) or 0, C.EXTRA[species] or 0))
+  return species - 1 + before[species] + form
 end
 
 local cache = {}

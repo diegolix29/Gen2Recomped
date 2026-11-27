@@ -18,9 +18,15 @@ local Music = require("oras.audio.Music")
 local G = {}
 
 -- boot stages (oras/demo/Boot.lua) -> label (nil = leave as is)
+-- bgm_sg_title_01 (45.4 s, no loop) is the OPENING's music: it starts with
+-- the launch logos (demo 0 runs 43 s). The movie (m/ay.moflex, 16 s) has
+-- its own soundtrack. The PRESS START screen is bgm_sg_pokemon_theme:
+-- 101.9 s, the length of the title's front demo (logo_in 216 frames +
+-- title_loop to 3029 = 101 s at 30 fps); the file has no loop flag, so it
+-- is looped whole (G.LOOP)
 G.STAGES = {
-  opening = "bgm_xy_silence", movie = "bgm_xy_silence",
-  title = "bgm_sg_title_01", menu = "bgm_sg_title_01",
+  opening = "bgm_sg_title_01", movie = "bgm_xy_silence",
+  title = "bgm_sg_pokemon_theme", menu = "bgm_sg_pokemon_theme",
   birch = "bgm_sg_starting", truck = "bgm_sg_starting", pick = "bgm_sg_starting",
   that = "bgm_sg_starting", name = "bgm_sg_starting", confirmName = "bgm_sg_starting",
   doors = "bgm_sg_starting", arrive = "bgm_sg_starting2",
@@ -33,6 +39,9 @@ G.PLACES = {
   [204] = "bgm_sg_r_a",       -- Route 101
   [206] = "bgm_sg_r_a",       -- Route 102
 }
+
+-- streams without a loop flag that loop whole anyway
+G.LOOP = { bgm_sg_pokemon_theme = true }
 
 G.WILD = "bgm_sg_vs_norapoke_sg"
 G.TRAINER = "bgm_sg_vs_trainer_sg"
@@ -58,7 +67,7 @@ function G.update(host, dt)
   if not host.rom then return end
   local want = G.want(host)
   if want and want ~= Music.current() then
-    local ok = Music.play(host.rom, want)
+    local ok = Music.play(host.rom, want, { loop = G.LOOP[want] })
     if not ok then host.musicError = Music.lastError end
   end
   Music.update(dt)

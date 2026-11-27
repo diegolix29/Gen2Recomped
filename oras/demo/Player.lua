@@ -295,12 +295,21 @@ function P:placeOf(slot, f, group)
   if p then x, y, z = vec(p) end
   local s = pick(0x0E)
   if s then s1, s2, s3 = vec(s) end
-  return x, y, z, s1, s2, s3
+  local r = pick(0x0D)
+  local rx, ry, rz = 0, 0, 0
+  if r then rx, ry, rz = vec(r) end
+  return x, y, z, s1, s2, s3, rx, ry, rz
 end
 
+-- 0x0D = rotation in DEGREES (demo 7's sky dome: 0, -15, 0); order Y, X, Z
+-- is a guess (only Y seen so far)
 function P:placeMatrix(slot, f, group)
-  local x, y, z, s1, s2, s3 = self:placeOf(slot, f, group)
-  return Mat4.mul(Mat4.translate(x, y, z), Mat4.scale(s1, s2, s3))
+  local x, y, z, s1, s2, s3, rx, ry, rz = self:placeOf(slot, f, group)
+  local m = Mat4.translate(x, y, z)
+  if ry ~= 0 then m = Mat4.mul(m, Mat4.rotateY(math.rad(ry))) end
+  if rx ~= 0 then m = Mat4.mul(m, Mat4.rotateX(math.rad(rx))) end
+  if rz ~= 0 then m = Mat4.mul(m, Mat4.rotateZ(math.rad(rz))) end
+  return Mat4.mul(m, Mat4.scale(s1, s2, s3))
 end
 
 -- the model object alive on `slot` now (0x01), with its skeletal record
