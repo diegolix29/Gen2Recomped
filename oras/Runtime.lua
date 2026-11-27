@@ -212,6 +212,7 @@ function Host:_load()
       if banks[bank] == nil then banks[bank] = Text.bank(story:member(bank)) or false end
       return banks[bank] or nil
     end,
+    sfx = function(name) self:sfx(name) end,
     -- events no zone main switches on (10591, 10600 ...): shared scripts
     shared = function(m) return shared and shared:member(m) end,
     sharedCount = function() return shared and shared.count or 0 end,
@@ -405,6 +406,9 @@ function Host:applyOptions(opts)
     local scale = require("src.render.Gen4Ground").syncRenderScale(self)
     self.renderScale = tonumber(scale) or 1
   end)
+  pcall(function() require("oras.audio.Music").setLevel(opts.musicVol or 7) end)
+  pcall(function() require("oras.audio.Sfx").setLevel(opts.sfxVol or 7) end)
+  pcall(function() require("oras.audio.Cry").setLevel(opts.sfxVol or 7) end)
   self.speed = tonumber(opts.speed) or 1
   self.textCps = Host.TEXT_CPS[tonumber(opts.textSpeed) or 3] or 60
   pcall(function() require("src.core.VideoMode").applyOptions(opts) end)
@@ -568,12 +572,29 @@ function Host:_resume()
   if coroutine.status(self.job) == "dead" then self.job = nil; self.status = nil end
 end
 
+-- a sound effect by its archive name (oras/audio/Sfx.lua); never fails
+function Host:sfx(name)
+  if not self.rom then return end
+  local ok, err = pcall(require("oras.audio.Sfx").play, self.rom, name)
+  if not ok then self.sfxError = tostring(err) end
+end
+
+-- a Pokemon's cry (oras/audio/Cry.lua); never fails
+function Host:cry(species, form, opts)
+  if not self.rom then return end
+  local ok, err = pcall(require("oras.audio.Cry").play, self.rom, species, form, opts)
+  if not ok then self.cryError = tostring(err) end
+end
+
 function Host:update(dt)
   if self.error then
     Input:step()
     if Input:wasPressed("a") or Input:wasPressed("start") then self:quit() end
     return
   end
+  -- music (oras/audio): the stream for where the game is, kept fed
+  local okM, errM = pcall(require("oras.audio.Bgm").update, self, dt)
+  if not okM then self.musicError = tostring(errM) end
   if self.job then return self:_resume() end
   -- queued boot loads (Host:runJob)
   if self.jobQueue and #self.jobQueue > 0 then
@@ -700,6 +721,7 @@ function Host:update(dt)
       f:setFree(free)
       local dirs = self:_dirs()
       local step = free and f.freeUpdate or f.update
+      pcall(require("oras.field.Truck").update, self)
       local vx, vz = self:_moveVector()
       local ok, err = pcall(step, f, R.DT, {
         vx = vx, vz = vz,
@@ -1084,10 +1106,19 @@ function Host:debugDump()
   do
     local okT, Truck = pcall(require, "oras.field.Truck")
     if okT and f then
-      w("truck: active %s, keys %s / %s, error %s", tostring(Truck.active(self)),
+      w("truck: active %s, keys %s / %s, object %s at tile %d,%d, error %s", tostring(Truck.active(self)),
         tostring(self.truckKeys and self.truckKeys.inside), tostring(self.truckKeys and self.truckKeys.outside),
+        tostring(self.truckKeys and self.truckKeys.object), Truck.OBJ_TILE[1], Truck.OBJ_TILE[2],
         tostring(self.truckError))
     end
+  end
+  do
+    local okA, Music = pcall(require, "oras.audio.Music")
+    if okA then w("music: %s, error %s", tostring(Music.current()), tostring(self.musicError or Music.lastError)) end
+    local okS, Sfx = pcall(require, "oras.audio.Sfx")
+    if okS then w("sfx: error %s", tostring(self.sfxError or Sfx.lastError)) end
+    local okC, Cry = pcall(require, "oras.audio.Cry")
+    if okC then w("cry: last %s, error %s", tostring(Cry.last), tostring(self.cryError or Cry.lastError)) end
   end
   do
     local ev = f and f.events
@@ -1324,6 +1355,7 @@ function Host:quit()
   if self.quitting then return end
   self.quitting = true
   pcall(love.mouse.setVisible, true)
+  pcall(function() require("oras.audio.Music").stop() end)
   if self.src and self.src.close then pcall(self.src.close) end
   require("src.core.HostShell").toLauncher()
 end

@@ -426,7 +426,9 @@ function E:native(idx, args, vm)
     self.placeVals = self.placeVals or {}
     local pv = self.placeVals
     pv[#pv + 1] = args[1] or 0
-    if #pv == 3 then
+    if #pv == 3 and self.noPlacePlayer then
+      self.placeVals = nil
+    elseif #pv == 3 then
       local TILE = 18
       self.placements[#self.placements + 1] = { id = 255, x = math.floor(pv[3] / TILE), y = math.floor(pv[1] / TILE) }
       self.placeVals = nil
@@ -636,8 +638,13 @@ function E:update(dt, input)
     if input.downPressed then c.cursor = c.cursor % #c.options + 1 end
     -- input.pick: a tapped option (the bottom screen's Yes / No)
     if input.pick and c.options[input.pick] then c.cursor = input.pick end
+    local was = c.cursor
     local pick = input.pick or (input.a and c.cursor) or (input.b and c.cancel) or nil
     if pick then c.done, c.value = true, c.options[pick][2] end
+    if self.opts.sfx then
+      if pick then self.opts.sfx(input.b and not input.a and "SEQ_SE_CANCEL1" or "SEQ_SE_DECIDE1")
+      elseif c.cursor ~= was then self.opts.sfx("SEQ_SE_SELECT1") end
+    end
     if not c.done then self.idle = 0; return end
     -- a screen's own pick (the starter bag): handled here, not polled
     if c.onDone then
@@ -651,6 +658,7 @@ function E:update(dt, input)
   if self.app then self.idle = 0; return end
   if self.pages then
     if input and input.a then
+      if self.opts.sfx then self.opts.sfx("SEQ_SE_MESSAGE") end
       if self.page < #self.pages then
         self.page = self.page + 1
         self.text = self.pages[self.page]

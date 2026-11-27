@@ -188,6 +188,8 @@ function F:checkScene()
   if not (ev and self.zone) or self.moving then return false end
   local sc = ev:sceneFor(self.zone)
   if not sc then return false end
+  -- held back for now (the truck: Mom's welcome once the player is out)
+  if self.holdScene and self.holdScene(sc) then return false end
   self.scenesRun = self.scenesRun or {}
   local key = sc.event .. ":" .. sc.work .. ":" .. sc.value
   if self.scenesRun[key] then return false end
@@ -335,10 +337,11 @@ function F:stepActors(dt)
   for _, pl in ipairs(ev.placements) do
     local a = self:actor(pl.id)
     if a and a ~= self then a.x, a.y, a.mt, a.moving = pl.x, pl.y, nil, false
-    elseif pl.id == 255 and not self.free then
+    elseif pl.id == 255 then
       -- the player put on a tile by the script (Littleroot's truck)
       self.gx, self.gz = pl.x, pl.y
       self.fromX, self.fromZ, self.t, self.moving = pl.x, pl.y, 1, false
+      if self.free then self.fx, self.fz = pl.x + 0.5, pl.y + 0.5 end
     end
   end
   ev.placements = {}
@@ -533,6 +536,8 @@ end
 -- ------------------------------------------------------------ the map
 
 function F:walkable(gx, gz)
+  -- a scene fence (oras/field/Truck.lua: the truck's floor)
+  if self.limit and not self.limit(gx, gz) then return false end
   local p = T.perm(self.mat, gx, gz)
   if not p or T.solid(p) or T.kind(p) == T.KIND_WATER then return false end
   return T.height(self.mat, gx, gz) ~= nil

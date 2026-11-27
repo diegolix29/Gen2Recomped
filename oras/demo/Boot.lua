@@ -220,6 +220,7 @@ function B:enter(stage)
       self:job(function()
         self.titleBack = self:demo(self.demos.titleBack, { loop = true })
         self.titleFront = self:demo(self.demos.titleFront)
+        if self.titleFront then self.titleFront:maskOpaque() end
       end, "Loading the title...")
     else
       if self.titleFront then self.titleFront.f = 0 end
@@ -764,7 +765,9 @@ function B:draw3D(w, h)
     -- backdrop (demo 85, its Groudon shown from 215) comes in with the white
     -- flash at 215-221
     if not self.titleFront:draw3D(w, h) then g.clear(0, 0, 0, 1, true, 1) end
-  elseif stage == "title" or stage == "menu" then
+  elseif stage == "menu" then
+    g.clear(0, 0, 0, 1, true, 1)
+  elseif stage == "title" then
     local drawn = self.titleBack and self.titleBack:draw3D(w, h)
     if not drawn then g.clear(0, 0, 0, 1, true, 1) end
     if stage == "title" and self.titleFront then self.titleFront:draw3D(w, h, false) end

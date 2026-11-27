@@ -38,7 +38,9 @@ N.TEXTURE = "pokenavi_gamen01"
 N.ROTATE = { 240, math.pi / 2 }
 N.GROUPS = {
   birch = { j = true, ["11"] = false, ["1z"] = false, ["2l"] = false },
-  select = { j = false, ["11"] = true, ["1z"] = false, ["2l"] = false },
+  -- 2h: the cursor window (94 x 96) whose content has no image -- drawn
+  -- as a white square over the chosen portrait
+  select = { j = false, ["11"] = true, ["1z"] = false, ["2l"] = false, ["2h"] = false },
   player = { j = false, ["11"] = false, ["1z"] = false, ["2l"] = false },
 }
 -- nothing loops on its own: win_bg_eff fades Azurill (pane a) in and the

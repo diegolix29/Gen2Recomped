@@ -210,13 +210,14 @@ function B.new(data, party, foeMon, opts)
     foeMon = tr.team[1]
     self.foe = side(foeMon, true)
     self:say(("You are challenged by %s!"):format(self:trainerName()))
-    if foeMon then self:say(("%s sent out %s!"):format(self:trainerName(), B.name(data, foeMon))) end
+    if foeMon then self:say(("%s sent out %s!"):format(self:trainerName(), B.name(data, foeMon)),
+                            function() self:cry(self.foe) end) end
   else
     self.foe = side(foeMon, true)
-    self:say(("A wild %s appeared!"):format(B.name(data, foeMon)))
+    self:say(("A wild %s appeared!"):format(B.name(data, foeMon)), function() self:cry(self.foe) end)
   end
   if not foeMon then self:finish("win") return self end
-  if lead then self:say(("Go! %s!"):format(B.name(data, lead)))
+  if lead then self:say(("Go! %s!"):format(B.name(data, lead)), function() self:cry(self.player) end)
   else self:finish("lose") end
   return self
 end
@@ -233,6 +234,13 @@ function B:cue(sd, kind, move)
   self:act(function()
     self.anims[#self.anims + 1] = { side = sd.foe and "foe" or "player", kind = kind, mon = sd.mon, move = move }
   end)
+end
+
+-- a side's Pokemon cries now (called from a line's `fn`, when it shows)
+function B:cry(sd)
+  if sd and sd.mon then
+    self.anims[#self.anims + 1] = { side = sd.foe and "foe" or "player", kind = "cry", mon = sd.mon }
+  end
 end
 
 -- messages play one by one (A advances); `fn` runs when its line shows
@@ -427,6 +435,7 @@ function B:checkEnd()
     if nextFoe then
       self:say(("%s sent out %s!"):format(self:trainerName(), B.name(self.data, nextFoe)), function()
         self.foe = side(nextFoe, true)
+        self:cry(self.foe)
       end)
     else
       if self.trainer then self:say(("You defeated %s!"):format(self:trainerName())) end
@@ -440,6 +449,7 @@ function B:checkEnd()
     if nextMon then
       self:say(("Go! %s!"):format(B.name(self.data, nextMon)), function()
         self.player = side(nextMon, false)
+        self:cry(self.player)
       end)
     else
       self:say(self.opts.canLose and "You lost the battle..." or "You are out of usable Pokemon!")
@@ -668,7 +678,10 @@ function B:switchTo(index)
   end
   self:actionTurn(function()
     self:say(("Come back, %s!"):format(B.name(self.data, self.player.mon)))
-    self:say(("Go! %s!"):format(B.name(self.data, mon)), function() self.player = side(mon, false) end)
+    self:say(("Go! %s!"):format(B.name(self.data, mon)), function()
+      self.player = side(mon, false)
+      self:cry(self.player)
+    end)
   end)
 end
 

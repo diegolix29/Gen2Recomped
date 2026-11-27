@@ -103,6 +103,12 @@ function M.readMotion(s, at)
     else
       local key = elem
       if c == 0 then curves[key] = { kind = "const", value = 0 }
+      elseif c >= 2 and c <= 4 and key % 9 < 3 then
+        -- a +-pi/2 or pi constant on a TRANSLATION channel is an angle
+        -- shorthand landing where a distance belongs: Machoke's field stand
+        -- (a/0/2/1 509 pm0067a) has LArm / RArm translation (-pi/2, 0, 0)
+        -- against a 5.33 bind offset, which pulled both arms into its chest
+        -- (its walk leaves them alone).  Keep the bind translation.
       elseif c == 2 then curves[key] = { kind = "const", value = math.pi / 2 }
       elseif c == 3 then curves[key] = { kind = "const", value = math.pi }
       elseif c == 4 then curves[key] = { kind = "const", value = -math.pi / 2 }

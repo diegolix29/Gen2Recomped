@@ -246,6 +246,10 @@ function V:update(dt, input)
   while #cues > 0 do
     local c = table.remove(cues, 1)
     local a = c.mon and self.actors and self.actors[c.mon.species]
+    -- cries: on a send-out line, and lower on a faint (oras/audio/Cry.lua)
+    if c.mon and (c.kind == "cry" or c.kind == "faint") and self.host.cry then
+      self.host:cry(c.mon.species, c.mon.form, c.kind == "faint" and { pitch = 0.8 } or nil)
+    end
     -- OPTIONS -> BATTLE EFFECTS off: no move effects (motions still play)
     local effects = not (self.host.options and self.host.options.animations == false)
     if effects and c.move and (c.kind == "physical" or c.kind == "special") then

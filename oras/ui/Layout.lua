@@ -411,7 +411,9 @@ function Layout:drawPane(p, parentAlpha, opts)
     if not lost then
       local pts = { { L, T }, { L + w, T }, { L, T - h }, { L + w, T - h } }
       quad(tex and tex.image, mt, pts, uv, colours, alpha)
-      local buf = mt and mt.name and posedBuffer(opts, mt.name)
+      -- the buffer colour feeds the combiner, not the picture directly:
+      -- adding it washed the title logo out (user, 2026-11-26) -- off
+      local buf = Layout.DRAW_BUFFER and mt and mt.name and posedBuffer(opts, mt.name)
       local sh = buf and (buf[1] + buf[2] + buf[3]) > 0.004 and bufferShader()
       if sh then
         local prevShader = g.getShader()

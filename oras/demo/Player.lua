@@ -203,6 +203,18 @@ function P:castFits(r)
   return r.group == 0
 end
 
+-- an overlay layer's "opaque" combiner effects drawn through their alpha
+-- (the title's lava ring ed_youganAMT, a/1/5/2 #79: blend ONE / ZERO with
+-- its cloud mask as alpha -- drawn opaque it covered Groudon)
+function P:maskOpaque()
+  for _, key in pairs(self.modelKeys or {}) do
+    local list = self.scene.sets[key]
+    for _, it in ipairs(type(list) == "table" and list or {}) do
+      if it.tev and it.pass == 1 then it.pass, it.blend, it.solid = 2, "alpha", 0 end
+    end
+  end
+end
+
 function P:update(dt)
   self.f = self.f + dt * P.FPS
   if self.opts.loop and self.f >= self.frames then self.f = self.f % math.max(1, self.frames) end

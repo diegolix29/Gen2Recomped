@@ -85,7 +85,16 @@ function M:update(input)
   if self.noteT then self.noteT = self.noteT - 1 / 60; if self.noteT <= 0 then self.noteT, self.note = nil, nil end end
   local top = self.stack[#self.stack]
   if not top then return false end
+  -- sounds (oras/audio/Sfx.lua): a cursor move, A, B -- read from what the
+  -- screen did with the input, not from the keys alone
+  local before, depth = top.cursor, #self.stack
   top:update(input)
+  local host = self.host
+  if host and host.sfx and input then
+    if input.b and (#self.stack < depth or self.closed) then host:sfx("SEQ_SE_CANCEL1")
+    elseif input.a then host:sfx("SEQ_SE_DECIDE1")
+    elseif top.cursor ~= before then host:sfx("SEQ_SE_SELECT1") end
+  end
   return not self.closed
 end
 

@@ -144,6 +144,14 @@ function S:loadMember(member, anim)
     local okA, a = pcall(st.garc.member, st.garc, anim)
     if okA and type(a) == "string" and a:sub(1, 4) == "BCH\0" then files[2] = a end
   end
+  return self:loadFiles(key, files)
+end
+
+-- a set from BCH files of any archive (the field's map objects, a/0/2/3)
+-- under `key`; drawn with S:models like the a/1/5/2 sets
+function S:loadFiles(key, files)
+  if self.sets[key] then return key, self.sets[key] end
+  self.sets[key] = false
   local okP, piece = pcall(Arena.piece, files, { tev = true })
   if not (okP and piece) then return key, nil end
   self.raw[key] = piece
