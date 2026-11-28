@@ -455,6 +455,11 @@ function E:native(idx, args, vm)
   elseif name == "showPerson" then self.override[self.zone .. "/" .. args[1]] = true; return 0
   elseif name == "placePerson" then
     self.placements[#self.placements + 1] = { id = args[4], x = args[1], y = args[3] }
+    -- a person a scene places is there, spawn flag or not (the lab's
+    -- arrival, zone 227 event 1: Birch = person 1, flag 600 stays set by
+    -- the new game; the scene places him at the door and walks him in --
+    -- he never came, user 2026-11-28). 255 = the player.
+    if args[4] and args[4] ~= 255 and self.zone then self.override[self.zone .. "/" .. args[4]] = true end
     return 0
   elseif name == "playerVar" then
     self.vars[(args[2] or 0) + 1] = (self.opts.player or {}).name or "Brendan"; return 0

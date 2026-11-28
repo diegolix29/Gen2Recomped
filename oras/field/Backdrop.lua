@@ -475,6 +475,109 @@ function B.drawSky(host, vp, eye, py)
   g.setShader()
 end
 
+-- FAR FOREST BAND (2026-11-28, user: the jump-out shot's background image,
+-- placed like the game's own far views). Set 229 mesh 52 (texture
+-- btl_sG_kusa_ki2b 256 x 128, material Comb23 "tree_BG") = 2:1 forest
+-- panels. The game's own far views are map meshes standing just past a
+-- cell's outer edge (r104_enkei01: a wall at z -531 = 171 past the north
+-- edge, 0..113 high, the cell's full width; r103_enkei01 30 past, 24..84;
+-- r102_enkei01 on Route 102's corner). B.borderWalls does the same with the
+-- jump-out panels along every outer cell side of an outdoor matrix (no
+-- loaded neighbour), except cells with their own far view (enkei) or sea
+-- (Runtime marks them); drawn in 1ST / 3RD person as world geometry.
+B.RING = true
+B.RING_TEX = "btl_sG_kusa_ki2b"
+B.WALL_OUT = 150             -- past the cell side
+B.WALL_H = 113               -- r104_enkei01's height
+B.WALL_SINK = 6              -- foot below the edge tile's ground
+
+-- the panel quads in world units: { v, idx } in the field's vertex format
+function B.borderWalls(mat, T, skip)
+  local v, idx = {}, {}
+  if (mat.width or 1) * (mat.height or 1) <= 1 then return nil end
+  local W, Hc = mat.width, mat.height
+  local function has(cx, cy)
+    return cx >= 0 and cy >= 0 and cx < W and cy < Hc and mat.cells[cy * W + cx + 1] and true or false
+  end
+  local C, N = T.CELL, T.CELL_TILES
+  local H = B.WALL_H
+  local PW = 2 * H
+  local count = math.max(1, math.floor(C / PW + 0.5))
+  for cy = 0, Hc - 1 do
+    for cx = 0, W - 1 do
+      local ci = cy * W + cx + 1
+      if has(cx, cy) and not (skip and skip[ci]) then
+        for _, sd in ipairs({ { 0, 1 }, { 0, -1 }, { 1, 0 }, { -1, 0 } }) do
+          local nx, nz = sd[1], sd[2]
+          if not has(cx + nx, cy + nz) then
+            local mx, mz = (cx + 0.5) * C, (cy + 0.5) * C
+            -- the side's line, out past it; tangent (-nz, nx)
+            local bx, bz = mx + nx * (C / 2 + B.WALL_OUT), mz + nz * (C / 2 + B.WALL_OUT)
+            -- a little longer than the side so neighbours' walls close up
+            local half = C / 2 + B.WALL_OUT
+            local seg = 2 * half / count
+            for k = 0, count - 1 do
+              local t0, t1 = -half + k * seg, -half + (k + 1) * seg
+              local x0, z0 = bx - nz * t0, bz + nx * t0
+              local x1, z1 = bx - nz * t1, bz + nx * t1
+              local tm = (t0 + t1) / 2
+              local gx = math.floor((mx + nx * (C / 2 - T.TILE / 2) - nz * tm) / T.TILE)
+              local gz = math.floor((mz + nz * (C / 2 - T.TILE / 2) + nx * tm) / T.TILE)
+              gx = math.max(cx * N, math.min(cx * N + N - 1, gx))
+              gz = math.max(cy * N, math.min(cy * N + N - 1, gz))
+              local y = (T.height(mat, gx, gz) or 0) - B.WALL_SINK
+              local b = #v / 9
+              for _, q in ipairs({ { x0, y + H, z0, 0, 0 }, { x1, y + H, z1, 1, 0 }, { x1, y, z1, 1, 1 }, { x0, y, z0, 0, 1 } }) do
+                for kk = 1, 5 do v[#v + 1] = q[kk] end
+                for _ = 1, 4 do v[#v + 1] = 1 end
+              end
+              for _, kk in ipairs({ 1, 2, 3, 1, 3, 4 }) do idx[#idx + 1] = b + kk end
+            end
+          end
+        end
+      end
+    end
+  end
+  if #idx == 0 then return nil end
+  return { v = v, idx = idx }
+end
+
+-- the walls as draw items (the jump-out panel's material), built once per map
+function B.border(host)
+  local walls = host.borderWalls
+  if not walls then return nil end
+  if host.backdropBorder and host.backdropBorder.walls == walls then return host.backdropBorder.items end
+  host.backdropBorder = { walls = walls }
+  local sc = scene(host)
+  local key = sc and host.backdropKeys.set
+  local piece = key and sc.raw and sc.raw[key]
+  local src
+  for _, ms in ipairs(piece and piece.meshes or {}) do
+    if ms.tex == B.RING_TEX then src = ms; break end
+  end
+  if not src then return nil end
+  local copy = {}
+  for k, val in pairs(src) do copy[k] = val end
+  copy.v, copy.idx, copy.uv1, copy.anim, copy.uvt = walls.v, walls.idx, nil, nil, nil
+  copy.wrapU, copy.wrapV, copy.cutout = 0, 0, 0.3
+  local p = {}
+  for k, val in pairs(piece) do p[k] = val end
+  p.meshes = { copy }
+  local ok, items = pcall(require("oras.battle.BattleView").buildPiece, p)
+  host.backdropBorder.items = ok and items and #items > 0 and items or nil
+  return host.backdropBorder.items
+end
+
+function B.drawBorder(host, vp)
+  if not (B.RING and B.active(host)) then return end
+  local items = B.border(host)
+  if not items then return end
+  local sc = scene(host)
+  sc:useView(vp)
+  sc:models({ { nil, Mat4.translate(0, 0, 0), items, love.timer.getTime() } })
+end
+
+
 -- a clump on every tree spot near the eye
 -- a single jump-out tree on every orbit tree spot near the eye, sized to
 -- the orbit tree's height. The cutscene's trees are cards made for one

@@ -790,11 +790,17 @@ function U.battleHud(v, w, h)
     local f0, g0, f1, g1 = lay:rect(B.fill)
     local frac = (m.maxHp or 0) > 0 and m.hp / m.maxHp or 0
     if f0 and frac > 0 then
+      -- painted, not multiplied (user 2026-11-28: the bar showed white --
+      -- the multiply pass did not take); the game's bar is a flat colour
+      -- with a lighter top strip
       g.push("all")
-      g.setBlendMode("multiply", "premultiplied")
+      g.setShader()
+      g.setBlendMode("alpha", "alphamultiply")
       local c = hpColour(frac)
       g.setColor(c[1], c[2], c[3], 1)
       g.rectangle("fill", f0, g0, f1 - f0, g1 - g0)
+      g.setColor(math.min(1, c[1] + 0.25), math.min(1, c[2] + 0.25), math.min(1, c[3] + 0.25), 1)
+      g.rectangle("fill", f0, g0, f1 - f0, (g1 - g0) * 0.4)
       g.pop()
     end
   end

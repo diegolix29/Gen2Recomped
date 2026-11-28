@@ -537,7 +537,7 @@ function Host:_bake(req)
     coroutine.yield()
   end))
   self:_upload(mat)
-  self.field:setMatrix(mat)
+  self.field:setMatrix(mat, req.zone)
   self.field:place(req.zone, req.gx, req.gz, req.warp)
 end
 
@@ -614,6 +614,7 @@ function Host:_upload(mat)
   -- spots where oras/field/Backdrop.lua stands its 3D tree clumps
   local Backdrop = require("oras.field.Backdrop")
   local treeSpots = {}
+  local seaCells = {}
   local function ground(wx, wz)
     return T.height(mat, math.floor(wx / T.TILE), math.floor(wz / T.TILE))
   end
@@ -635,6 +636,12 @@ function Host:_upload(mat)
       local m = Mat4.translate(ox, 0, oz)
       local list, trees = {}, {}
       treeItems(cell.model.meshes, m, trees)
+      -- sea cells: no far forest band near them (Backdrop.nearSea)
+      for _, ms in ipairs(cell.model.meshes) do
+        local tx = tostring(ms.tex)
+        -- (and cells with their own far view: no border wall either)
+        if tx:find("^chip_sea") or tx:find("enkei") then seaCells[i] = true; break end
+      end
       for _, ms in ipairs(cell.model.meshes) do
         if not Backdrop.isTree(ms.tex) then
           local it = item(ms)
@@ -693,6 +700,8 @@ function Host:_upload(mat)
     end
   end
   self.treeSpots = treeSpots
+  self.seaCells = seaCells
+  self.borderWalls = Backdrop.borderWalls(mat, T, seaCells)
   self.images = images
 end
 
@@ -1140,6 +1149,12 @@ function Host:_drawWorld()
     g.setBlendMode("alpha", "alphamultiply")
   end
   terrainPass(1)
+  if not inTruck then
+    local okW, errW = pcall(Backdrop.drawBorder, self, vp)
+    if not okW then self.backdropError = tostring(errW) end
+    g.setDepthMode("lequal", true)
+    g.setBlendMode("alpha", "alphamultiply")
+  end
   if backTrees then
     local okB, errB = pcall(Backdrop.drawTrees, self, vp, eye)
     if not okB then self.backdropError = tostring(errB) end

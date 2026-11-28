@@ -77,22 +77,32 @@ function F:go(zoneId, gx, gz, arrivedOnWarp)
   if not zone then return end
   if not self.mat or self.mat.id ~= zone.matrix then
     if self.loadMatrix then
-      self:setMatrix(self.loadMatrix(zone.matrix))
+      self:setMatrix(self.loadMatrix(zone.matrix), zoneId)
     else
       self.pending = { matrix = zone.matrix, zone = zoneId, gx = gx, gz = gz, warp = arrivedOnWarp }
       return
     end
+  elseif self.onlyZone and self.onlyZone ~= zoneId then
+    -- another room on the same one-cell map (Pokemon Center to Pokemon
+    -- Center): that room's people, warps and triggers instead
+    self:setMatrix(self.mat, zoneId)
   end
   self:place(zoneId, gx, gz, arrivedOnWarp)
 end
 
-function F:setMatrix(mat)
+-- onlyZone: on a one-cell matrix only that zone's people / warps / triggers.
+-- Every town's Pokemon Center is the same room (matrix 169): loading all its
+-- zones stood 141 people (61 present) in one Center, the nurse buried under
+-- other towns' (user, 2026-11-28)
+function F:setMatrix(mat, onlyZone)
   self.mat = mat
   self.pending = nil
+  local single = onlyZone and (mat.width or 1) * (mat.height or 1) <= 1
+  self.onlyZone = single and onlyZone or nil
   -- the zones and warps of this matrix
   self.zonesHere, self.warps = {}, {}
   for z, zone in pairs(self.data.zones) do
-    if zone.matrix == mat.id then
+    if zone.matrix == mat.id and (not single or z == onlyZone) then
       local cx, cz = centre(zone)
       self.zonesHere[#self.zonesHere + 1] = { id = z, cx = cx, cz = cz }
       for i, w in ipairs(zone.entities and zone.entities.warps or {}) do
