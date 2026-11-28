@@ -597,7 +597,10 @@ function Host:_upload(mat)
     local w1, w2 = ms.wrap1 or {}, ms.wrap2 or {}
     return {
       mesh = mesh, blend = blend, solid = solid and 1 or 0,
-      cutout = ms.cutout or (solid and -1 or 0), kc = WHITE,
+      -- opaque with no alpha test of its own: still cut out below half
+      -- alpha (the field's old rule). -1 here drew the tall grass cards'
+      -- clear corners as solid green squares (2026-11-27 regression)
+      cutout = ms.cutout or (solid and 0.5 or 0), kc = WHITE,
       pass = solid and 1 or (blend == "add" and 3 or 2),
       uvt = ms.tev and ms.uvt or nil, tev = ms.tev,
       img1 = ms.tex1 and image(ms.tex1, w1[1], w1[2]) or nil,
