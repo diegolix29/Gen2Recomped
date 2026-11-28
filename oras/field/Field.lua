@@ -365,6 +365,57 @@ function F:stepActors(dt)
   end
 end
 
+-- a walk-to path for actor `a` from (ax, ay) to within `near` tiles of
+-- (tx, ty) round solid tiles and other people (breadth first, 4 ways):
+-- the scripts' moveTo walked x then y in a straight line -- through
+-- Littleroot's house and the Machokes on the way from the truck (user,
+-- 2026-11-27). The goal tile itself may be solid (a door mat). Returns a
+-- list of directions, or nil when nothing connects (the straight walk then)
+F.PATH_RADIUS = 48
+function F:pathFor(a, ax, ay, tx, ty, near)
+  local function free(x, y)
+    if x == tx and y == ty then return true end
+    if not self:walkable(x, y) then return false end
+    local p = self:personAtTile(x, y)
+    if p and p ~= a then return false end
+    if a ~= self and x == self.gx and y == self.gz then return false end
+    return true
+  end
+  local function goal(x, y) return math.abs(tx - x) + math.abs(ty - y) <= near end
+  if goal(ax, ay) then return {} end
+  local key = function(x, y) return x * 65536 + y end
+  local from = { [key(ax, ay)] = false }
+  local queue, head = { { ax, ay } }, 1
+  local order = { { "right", 1, 0 }, { "left", -1, 0 }, { "down", 0, 1 }, { "up", 0, -1 } }
+  -- toward the goal first: the same straight line when nothing is in the way
+  table.sort(order, function(p1, p2)
+    local d1 = math.abs(tx - (ax + p1[2])) + math.abs(ty - (ay + p1[3]))
+    local d2 = math.abs(tx - (ax + p2[2])) + math.abs(ty - (ay + p2[3]))
+    return d1 < d2
+  end)
+  while queue[head] do
+    local c = queue[head]; head = head + 1
+    for _, d in ipairs(order) do
+      local nx, ny = c[1] + d[2], c[2] + d[3]
+      local k = key(nx, ny)
+      if from[k] == nil and math.abs(nx - ax) <= F.PATH_RADIUS and math.abs(ny - ay) <= F.PATH_RADIUS and free(nx, ny) then
+        from[k] = { c[1], c[2], d[1] }
+        if goal(nx, ny) then
+          local dirs, x, y = {}, nx, ny
+          while from[key(x, y)] do
+            local f = from[key(x, y)]
+            table.insert(dirs, 1, f[3])
+            x, y = f[1], f[2]
+          end
+          return dirs
+        end
+        queue[#queue + 1] = { nx, ny }
+      end
+    end
+  end
+  return nil
+end
+
 -- act on queue step `st` for actor `a`: start a tile step, turn, or pause;
 -- st.done once nothing of it is left to start
 function F:_beginStep(a, st)
@@ -372,8 +423,13 @@ function F:_beginStep(a, st)
   local code = st.code or 19
   local tps = code >= 20 and F.RUN_TPS or code <= 16 and F.WALK_TPS * 0.75 or F.WALK_TPS
   if st.to then
+    -- modes 2 and 3 both walk to tile (x, y) (2026-11-27: the TV scene walks
+    -- the PLAYER to 9,14 with mode 3, the truck walks Mom to 101,168 with
+    -- 3); other modes, or no tile, walk up to the player
     local tx, ty, near = st.x, st.y, 0
-    if st.mode ~= 2 then tx, ty, near = self.gx, self.gz, 1 end
+    if not (st.mode == 2 or st.mode == 3) or not (tx and ty) then tx, ty, near = self.gx, self.gz, 1 end
+    -- a person headed for the player's own tile stops beside them
+    if a ~= self and tx == self.gx and ty == self.gz then near = 1 end
     local dx, dy = tx - ax, ty - ay
     local dir = dx ~= 0 and (dx > 0 and "right" or "left") or (dy > 0 and "down" or "up")
     if math.abs(dx) + math.abs(dy) <= near or (st.steps or 0) > 64 then
@@ -381,6 +437,18 @@ function F:_beginStep(a, st)
       st.done = true
       return
     end
+    -- round what is in the way (planned on the first step, again when the
+    -- path runs out early or the next tile got taken)
+    if not st.path or not st.path[1] then st.path = self:pathFor(a, ax, ay, tx, ty, near) or false end
+    if st.path and st.path[1] then
+      local v = F.DIRS[st.path[1]]
+      local nx, ny = ax + v[1], ay + v[2]
+      local p = self:personAtTile(nx, ny)
+      if p and p ~= a and not (nx == tx and ny == ty) then
+        st.path = self:pathFor(a, ax, ay, tx, ty, near) or false
+      end
+    end
+    if st.path and st.path[1] then dir = table.remove(st.path, 1) end
     st.steps = (st.steps or 0) + 1
     return beginStep(self, a, dir, tps)
   end
@@ -774,10 +842,15 @@ function F:update(dt, input)
   if self.moving then
     local tps = input.run and F.RUN_TPS or F.WALK_TPS
     self.running = input.run and true or false
-    self.t = math.min(1, self.t + dt * tps)
-    if self.t >= 1 then self:arrive() end
+    local raw = self.t + dt * tps
+    self.t = math.min(1, raw)
+    -- the time past the tile carries into the next step (it was dropped:
+    -- a hitch every tile)
+    if self.t >= 1 then self.stepCarry = math.min(0.5, raw - 1); self:arrive() end
     if self.moving or self.pending or self.message then return end
   end
+  local carry = self.stepCarry or 0
+  self.stepCarry = nil
   if input.a then
     local v = F.DIRS[self.facing]
     local p = self:personAtTile(self.gx + v[1], self.gz + v[2])
@@ -795,7 +868,7 @@ function F:update(dt, input)
         self.blocked = nil
         self.fromX, self.fromZ = self.gx, self.gz
         self.backX, self.backZ = self.gx, self.gz
-        self.gx, self.gz, self.t = tx, tz, 0
+        self.gx, self.gz, self.t = tx, tz, carry
         self.moving = true
       else
         local w = self:warpAt(tx, tz)

@@ -97,9 +97,9 @@ B.SKY = { 0.55, 0.75, 0.95, 1 }
 -- the menu's bars on title_upper: { bar pane, its text pane, cursor anim }
 B.MENU_BARS = { { "q", "s", "title_upper_cursor_bar1" }, { "1q", "1i", "title_upper_cursor_bar2" },
                 { "1s", "1k", "title_upper_cursor_bar3" }, { "1o", "1m", "title_upper_cursor_bar4" } }
--- the entries after CONTINUE: NEW GAME (the port's own, until the
--- launcher's save slots reach ORAS: the cartridge starts over only through
--- the delete prompt), then bank 38's MYSTERY GIFT and POKEMON LINK
+-- the entries after CONTINUE: NEW GAME (only when the launcher's active
+-- slot is empty -- saves live in the launcher's slots since 2026-11-27),
+-- then bank 38's MYSTERY GIFT and POKEMON LINK
 B.MENU_ENTRIES = { { "new", nil, "NEW GAME" }, { "gift", 14 }, { "link", 13 } }
 
 -- ------------------------------------------------------------ setup
@@ -251,7 +251,11 @@ function B:enter(stage)
   elseif stage == "menu" then
     self.menuItems = {}
     if self.saved then self.menuItems[#self.menuItems + 1] = "continue" end
-    for _, e in ipairs(B.MENU_ENTRIES) do self.menuItems[#self.menuItems + 1] = e[1] end
+    for _, e in ipairs(B.MENU_ENTRIES) do
+      -- NEW GAME only on an empty slot, as on the cartridge: another
+      -- playthrough is another launcher slot (or the delete prompt)
+      if e[1] ~= "new" or not self.saved then self.menuItems[#self.menuItems + 1] = e[1] end
+    end
     self.menuCursor = 1
     self.menuNote = nil
   elseif stage == "birch" then
@@ -428,8 +432,9 @@ function B:updateConfirm(input)
   if pick == 1 and c.step == 1 then
     self.confirm = { step = 2, cursor = 2 }
   elseif pick == 1 then
-    -- erased: the story file goes, then a new game from the title
-    pcall(love.filesystem.remove, self.host:storyFile())
+    -- erased: the active save slot goes to the launcher's deleted folder
+    -- (restorable there), then a new game from the title
+    pcall(self.host.eraseStory, self.host)
     self.saved = nil
     self.confirm = { step = 3, cursor = 1, t = 0 }
   elseif c.step == 3 then
@@ -454,6 +459,16 @@ function B:update_menu(dt, input)
   if item == "continue" then
     self.host.boot = nil
     self.host:continueStory(self.saved)
+    -- a story saved inside the truck (Littleroot, 0x4082 still 0): the
+    -- step-out shot (demo 7) plays when the player leaves it, as on a new
+    -- game -- it used to be hooked up only by NEW GAME, so it was skipped
+    local st = self.saved or {}
+    local Truck = require("oras.field.Truck")
+    local works = type(st.works) == "table" and st.works or {}
+    if tonumber(st.zone) == Truck.ZONE and (tonumber(works[Truck.WORK]) or 0) == 0 then
+      self:loadIntro()
+      self.host.truckArrive = self
+    end
   elseif item == "new" then
     -- the story file is replaced once the new game starts
     self:startNew()

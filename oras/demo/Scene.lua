@@ -412,6 +412,7 @@ function S:models(list)
   if not sh then return end
   g.setShader(sh)
   sh:send("vp", "row", self.vp)
+  View.EMISSION = true
   for pass = 1, 3 do
     g.setDepthMode("lequal", pass == 1)
     for _, it in ipairs(list) do
@@ -420,6 +421,7 @@ function S:models(list)
       if dl then View.drawPiece(sh, dl, it[2] or Mat4().translate(0, 0, 0), pass, it[4] or self.t) end
     end
   end
+  View.EMISSION = false
   g.setDepthMode("lequal", true)
   g.setBlendMode("alpha", "alphamultiply")
   g.setShader()

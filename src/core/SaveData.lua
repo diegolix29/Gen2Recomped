@@ -969,6 +969,10 @@ function SaveData.slotSummary(save, version)
   if GameVersion.isZelda and GameVersion.isZelda(version) then
     return require("src.zelda.ZeldaSaves").summary(save, version)
   end
+  -- ORAS (own runtime): its story table's own summary (oras/Saves.lua)
+  if GameVersion.isOras and GameVersion.isOras(version) then
+    return require("oras.Saves").summary(save, version)
+  end
   local name = save.player and save.player.name or nil
   local dexCount = 0
   for _ in pairs((save.pokedex and save.pokedex.owned) or {}) do
@@ -1007,9 +1011,19 @@ end
 -- with whether it holds a save and the cheap summary above.  A fresh
 -- install with nothing registered returns an empty array; a legacy install
 -- is migrated to slot1 first.
+local orasMigrating = false
 function SaveData.listSlots(version)
   version = version or GameVersion.get()
   if not knownVersion(version) then return {} end
+  -- ORAS: its pre-slot story file (oras_story_<version>.lua) moves into the
+  -- active slot the first time anything lists the slots -- the launcher's
+  -- card included, before the game ever boots (oras/Saves.lua migrate,
+  -- which lists slots itself: hence the guard)
+  if not orasMigrating and GameVersion.isOras and GameVersion.isOras(version) then
+    orasMigrating = true
+    pcall(function() require("oras.Saves").migrate(version) end)
+    orasMigrating = false
+  end
   local fs = persistFs(nil)
   ensureVersionSlots(version, fs)
   local opts = SaveData.loadOptions(fs)

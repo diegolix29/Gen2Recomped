@@ -38,9 +38,10 @@ N.TEXTURE = "pokenavi_gamen01"
 N.ROTATE = { 240, math.pi / 2 }
 N.GROUPS = {
   birch = { j = true, ["11"] = false, ["1z"] = false, ["2l"] = false },
-  -- 2h: the cursor window (94 x 96) whose content has no image -- drawn
-  -- as a white square over the chosen portrait
-  select = { j = false, ["11"] = true, ["1z"] = false, ["2l"] = false, ["2h"] = false },
+  -- 2h: the cursor window (94 x 96, red corner marks) over the portrait
+  -- being picked; its content has no image, so only its frame is drawn
+  -- (N:opts frameOnly) -- it was hidden whole, so no mark showed
+  select = { j = false, ["11"] = true, ["1z"] = false, ["2l"] = false, ["2h"] = true },
   player = { j = false, ["11"] = false, ["1z"] = false, ["2l"] = false },
 }
 -- nothing loops on its own: win_bg_eff fades Azurill (pane a) in and the
@@ -119,8 +120,10 @@ function N:opts()
     vis["2k"] = not self.female
     vis["2n"] = self.female and true or false
     vis["1a"], vis["1c"] = false, false
+    -- picked: no cursor any more (it showed over the other side)
+    vis["2h"] = false
   end
-  return { anims = list, visible = vis }
+  return { anims = list, visible = vis, frameOnly = { ["2h"] = true } }
 end
 
 -- the screen at (x, y), `s` pixels per layout unit (400 x 240 layout)

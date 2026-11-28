@@ -113,7 +113,9 @@ function R.boot(version)
   self.font = love.graphics.newFont(16)
   self.small = love.graphics.newFont(12)
   self.status = "Opening the dump..."
-  self.job = coroutine.create(function() self:_load() end)
+  -- the first load draws black (Host:_drawTop), like the other games' Play
+  self.firstLoad = true
+  self.job = coroutine.create(function() self:_load(); self.firstLoad = nil end)
   return self
 end
 
@@ -242,9 +244,10 @@ function Host:_load()
   })
   self.sharedPack = shared
   -- STORY PROGRESS: saved works / flags + where the player stands, written
-  -- after every script that ran (R.STORY_FILE in the save dir); none = a
+  -- after every script that ran (the launcher's active save slot,
+  -- oras/Saves.lua); none = a
   -- new game, whose Littleroot scene (work 0x4082 = 0) is the moving truck
-  self.field.onEventEnd = function(f) self:saveStory() end
+  self.field.onEventEnd = function(f) self:autoSave() end
   -- the cartridge's start: title screen, main menu, a new game's intro
   -- (oras/demo/Boot.lua); ORAS_ZONE (a test aid) still drops straight into
   -- the field
@@ -288,7 +291,7 @@ function Host:startNewGame(name, female)
   self.truckPlaced, self.truckArrive = nil, nil
   self.playSeconds = 0
   self:newStory()
-  self:saveStory()
+  self:autoSave()
 end
 
 -- the player's name and form: the field model, the scripts' {VAR1}
@@ -324,7 +327,8 @@ function Host:runJob(fn, status)
   self.jobQueue[#self.jobQueue + 1] = { fn = fn, status = status }
 end
 
-R.STORY_FILE = "oras_story_%s.lua"
+-- saves: the launcher's save slots (oras/Saves.lua); the old flat
+-- oras_story_<version>.lua moves into the active slot once
 
 -- a Lua literal of plain data (numbers, strings, booleans, nested tables):
 -- the party in the story file
@@ -351,7 +355,6 @@ function R.literal(v, indent)
   return "{\n" .. table.concat(parts, ",\n") .. ",\n" .. indent .. "}"
 end
 
-function Host:storyFile() return R.STORY_FILE:format(tostring(self.version or "oras")) end
 
 -- a new game: clear the story, run the new-game flag setup, start in Littleroot
 function Host:newStory()
@@ -446,36 +449,82 @@ function Host:typed(text)
   return text:sub(1, n)
 end
 
-function Host:saveStory()
+-- the story as a plain table (works / flags, where the player stands, the
+-- party, bag, box, play time, name and form) -- what a save slot holds
+function Host:storyTable()
   local f = self.field
-  if not (f and f.events and f.zone) then return end
+  if not (f and f.events and f.zone) then return nil end
   local st = f.events:story()
-  local L = { "return {", ("  zone = %d, x = %d, z = %d,"):format(f.zone, f.gx or 0, f.gz or 0), "  works = {" }
-  local keys = {}
-  for k in pairs(st.works) do keys[#keys + 1] = k end
-  table.sort(keys)
-  for _, k in ipairs(keys) do L[#L + 1] = ("    [%d] = %d,"):format(k, st.works[k]) end
-  L[#L + 1] = "  },"
-  L[#L + 1] = "  flags = { " .. table.concat(st.flags, ", ") .. " },"
-  L[#L + 1] = "  party = " .. R.literal(self.party or {}, "  ") .. ","
-  L[#L + 1] = "  bag = " .. R.literal(self.bag or {}, "  ") .. ","
-  L[#L + 1] = "  box = " .. R.literal(self.box or {}, "  ") .. ","
-  L[#L + 1] = ("  playSeconds = %d,"):format(math.floor(self.playSeconds or 0))
-  L[#L + 1] = "  player = " .. R.literal({ name = self.playerName or (self.playerFemale and "May" or "Brendan"),
-                                          female = self.playerFemale and true or false }, "  ") .. ","
-  L[#L + 1] = "}"
-  love.filesystem.write(self:storyFile(), table.concat(L, "\n") .. "\n")
+  local works = {}
+  for k, v in pairs(st.works) do works[k] = v end
+  local flags = {}
+  for i, v in ipairs(st.flags) do flags[i] = v end
+  local seen, dex = {}, 0
+  for _, group in ipairs({ self.party or {}, self.box or {} }) do
+    for _, mon in pairs(group) do
+      if type(mon) == "table" and mon.species and not seen[mon.species] then seen[mon.species], dex = true, dex + 1 end
+    end
+  end
+  return {
+    zone = f.zone, x = f.gx or 0, z = f.gz or 0,
+    works = works, flags = flags,
+    -- the room clock's setting (Events:now)
+    clockOffset = st.clockOffset,
+    party =self.party or {}, bag = self.bag or {}, box = self.box or {},
+    playSeconds = math.floor(self.playSeconds or 0),
+    -- the engine's name for it (SaveData.playSeconds: cloud sync, backups)
+    playTime = math.floor(self.playSeconds or 0),
+    player = { name = self.playerName or (self.playerFemale and "May" or "Brendan"),
+               female = self.playerFemale and true or false },
+    badges = self.badges or 0,
+    -- the launcher's save row (oras/Saves.lua summary)
+    summary = { place = f:zoneName(f.zone), dex = dex },
+  }
 end
 
+-- AUTOSAVES ARE THE PORT'S, NOT THE GAME'S (ORAS saves only from the X
+-- menu): after every script, at a new game's start, after a catch and a
+-- trainer win. PAUSED while the user tests (2026-11-27): only the menu's
+-- SAVE writes the slot. Host.AUTOSAVE = true brings them back.
+Host.AUTOSAVE = false
+function Host:autoSave()
+  if not Host.AUTOSAVE then return false, "autosave paused" end
+  return self:saveStory()
+end
+
+-- the story into the launcher's ACTIVE save slot (oras/Saves.lua); ok, err
+function Host:saveStory()
+  local tbl = self:storyTable()
+  if not tbl then return false, "nothing to save" end
+  local Saves = require("oras.Saves")
+  if not self.slot then self.slot = Saves.activeSlot(self.version) end
+  local ok, err = Saves.write(self.version, self.slot, tbl)
+  if ok then self.lastSavedAt = os.time() else self.saveError = tostring(err) end
+  return ok, err
+end
+
+-- the active slot's story (nil = an empty slot: NEW GAME only); an old
+-- oras_story_<version>.lua moves into an empty slot the first time
 function Host:loadStory()
-  local src = love.filesystem.getInfo(self:storyFile()) and love.filesystem.read(self:storyFile())
-  if not src then return nil end
-  local fn = loadstring and loadstring(src) or load(src)
-  if not fn then return nil end
-  setfenv(fn, {})
-  local ok, st = pcall(fn)
-  if ok and type(st) == "table" and tonumber(st.zone) then return st end
-  return nil
+  local Saves = require("oras.Saves")
+  if not self.slot then self.slot = Saves.activeSlot(self.version) end
+  local st = Saves.load(self.version, self.slot)
+  if not st then
+    local okM, moved = pcall(Saves.migrate, self.version)
+    if okM and moved then st = Saves.load(self.version, self.slot) end
+  end
+  if st then self.lastSavedAt = tonumber(st.savedAt) end
+  return st
+end
+
+-- the game's own delete prompt: the active slot to the launcher's deleted
+-- folder, a fresh empty slot active instead
+function Host:eraseStory()
+  local Saves = require("oras.Saves")
+  local ok, err = Saves.erase(self.version, self.slot)
+  self.slot = nil
+  self.lastSavedAt = nil
+  return ok, err
 end
 
 -- bake a matrix across frames, then build its GPU meshes
@@ -557,15 +606,28 @@ function Host:_upload(mat)
     }
   end
   local n = 0
+  -- the top-view trees (chip_wood_a / _b, in the terrain or Littleroot's
+  -- t101_bm_trees): their own draws (skipped in 1ST / 3RD person) and the
+  -- spots where oras/field/Backdrop.lua stands its 3D tree clumps
+  local Backdrop = require("oras.field.Backdrop")
+  local spots = Backdrop.newSpots()
   for i, cell in ipairs(mat.cells) do
     if cell then
       local ox, oz = T.cellOrigin(mat, i)
       local m = Mat4.translate(ox, 0, oz)
-      local list = {}
+      local list, trees = {}, {}
       for _, ms in ipairs(cell.model.meshes) do
         local it = item(ms)
-        if it then list[#list + 1] = it end
+        if it then
+          if Backdrop.isTree(ms.tex) then
+            trees[#trees + 1] = it
+            Backdrop.addVerts(spots, ms.v, m)
+          else
+            list[#list + 1] = it
+          end
+        end
       end
+      if #trees > 0 then self.draws[#self.draws + 1] = { list = trees, model = m, topTrees = true } end
       -- map objects placed by the cell (Terrain.placements: border trees,
       -- doors, Littleroot's moving truck), in world units. The truck is
       -- drawn from its own record like the rest (oras/field/Truck.lua's
@@ -575,17 +637,25 @@ function Host:_upload(mat)
         local om = o.model
         local isTruck = tostring(om and om.name or ""):find("truck", 1, true) ~= nil
         if om then
-          local olist = {}
+          local olist, otrees = {}, {}
+          local mm = Mat4.mul(Mat4.translate(o.x or 0, o.y or 0, o.z or 0),
+            Mat4.mul(Mat4.rotateY(math.rad(o.ry or 0)), Mat4.scale(o.sx or 1, o.sy or 1, o.sz or 1)))
           for _, ms in ipairs(om.meshes) do
             -- additive door glows stay off (lit by the game at night only?)
             if ms.blend ~= "add" then
               local it = item(ms)
-              if it then olist[#olist + 1] = it end
+              if it then
+                if Backdrop.isTree(ms.tex) then
+                  otrees[#otrees + 1] = it
+                  Backdrop.addVerts(spots, ms.v, mm)
+                else
+                  olist[#olist + 1] = it
+                end
+              end
             end
           end
+          if #otrees > 0 then self.draws[#self.draws + 1] = { list = otrees, model = mm, topTrees = true } end
           if #olist > 0 then
-            local mm = Mat4.mul(Mat4.translate(o.x or 0, o.y or 0, o.z or 0),
-              Mat4.mul(Mat4.rotateY(math.rad(o.ry or 0)), Mat4.scale(o.sx or 1, o.sy or 1, o.sz or 1)))
             self.draws[#self.draws + 1] = { list = olist, model = mm, truck = isTruck or nil }
             self.objects = (self.objects or 0) + 1
           end
@@ -614,6 +684,7 @@ function Host:_upload(mat)
       if n % 3 == 0 then coroutine.yield() end
     end
   end
+  self.treeSpots = Backdrop.finish(spots)
   self.images = images
 end
 
@@ -756,12 +827,12 @@ function Host:update(dt)
         if result == "caught" and bv.battle.caught then
           local mon = bv.battle.caught
           if #self.party < 6 then self.party[#self.party + 1] = mon else self.box[#self.box + 1] = mon end
-          self:saveStory()
+          self:autoSave()
         end
         -- a beaten trainer stays beaten (Field.trainerBeaten)
         if bv.req.trainer and result == "win" then
           ev.flags[f.TRAINER_FLAG + bv.req.trainer] = true
-          self:saveStory()
+          self:autoSave()
         end
         f.log[#f.log + 1] = ("battle with %s ended: %s"):format(
           bv.req.trainer and ("trainer " .. bv.req.trainer) or ("#" .. tostring(bv.req.species)), tostring(result))
@@ -1020,6 +1091,16 @@ function Host:_drawWorld()
   if self.depth then g.setCanvas({ self.canvas, depthstencil = self.depth })
   else g.setCanvas({ self.canvas, depthstencil = true }) end
   if inTruck then g.clear(0, 0, 0, 1, true, 1) else g.clear(0.55, 0.75, 0.95, 1, true, 1) end
+  -- 1ST / 3RD person: the sky dome of the intro's step-out shot
+  local Backdrop = require("oras.field.Backdrop")
+  local backTrees = false
+  if not inTruck then
+    local okS, errS = pcall(Backdrop.drawSky, self, vp, eye, py)
+    if not okS then self.backdropError = tostring(errS) end
+    local okH, here = pcall(Backdrop.treesHere, self)
+    backTrees = okH and here or false
+    if not okH then self.backdropError = tostring(here) end
+  end
   g.setDepthMode("lequal", true)
   g.setMeshCullMode("none")
   g.setColor(1, 1, 1, 1)
@@ -1034,16 +1115,29 @@ function Host:_drawWorld()
   end
   local tsh = self.terrainShader
   local now = love.timer.getTime()
+  -- the movers' truck has driven off once the house's arrival scene is
+  -- over (it ends with 0x4082 = 2 and flag 613, the Machokes gone)
+  local ev = f.events
+  local Truck = require("oras.field.Truck")
+  local truckGone = ev and ev.works and (ev.works[Truck.WORK] or 0) >= 2
   local function terrainPass(pass)
     if not tsh or inTruck then return end
     g.setShader(tsh)
     tsh:send("vp", "row", vp)
     g.setDepthMode("lequal", pass == 1)
-    for _, d in ipairs(self.draws) do View.drawPiece(tsh, d.list, d.model, pass, now) end
+    for _, d in ipairs(self.draws) do
+      if not (d.truck and truckGone) and not (d.topTrees and backTrees) then View.drawPiece(tsh, d.list, d.model, pass, now) end
+    end
     g.setDepthMode("lequal", true)
     g.setBlendMode("alpha", "alphamultiply")
   end
   terrainPass(1)
+  if backTrees then
+    local okB, errB = pcall(Backdrop.drawTrees, self, vp, eye)
+    if not okB then self.backdropError = tostring(errB) end
+    g.setDepthMode("lequal", true)
+    g.setBlendMode("alpha", "alphamultiply")
+  end
   g.setShader(self.shader)
   self.shader:send("vp", "row", vp)
   -- the player: a red marker standing on the ground
@@ -1070,12 +1164,24 @@ function Host:_drawWorld()
   -- the player: Brendan / May (rstr0001 / rstr0002) facing the way they walk
   local yaw = f.free and f.yaw or R.YAW[f.facing] or 0
   -- walk / run cycle at the motions' 30 fps while moving, the stand pose otherwise
+  -- the walk / run cycle keeps its phase from tile to tile: between two
+  -- grid or scripted steps `moving` drops for a frame, and restarting the
+  -- cycle there made the feet hitch every tile (user: "walk pattern a bit
+  -- offset", 2026-11-27); it restarts only after a real stop (4+ frames)
   local slot, frame = 0, 0
+  local nowT = love.timer.getTime()
+  local dtA = math.min(0.1, nowT - (self.animLast or nowT))
+  self.animLast = nowT
   if f.moving then
-    slot = f.running and 4 or 2
-    frame = math.floor((love.timer.getTime() - (self.animStart or 0)) * 30)
+    self.animIdle = 0
+    self.animPhase = (self.animPhase or 0) + dtA * 30
   else
-    self.animStart = love.timer.getTime()
+    self.animIdle = (self.animIdle or 0) + 1
+    if self.animIdle >= 4 then self.animPhase = 0 end
+  end
+  if f.moving or (self.animIdle or 0) < 4 and (self.animPhase or 0) > 0 then
+    slot = f.running and 4 or 2
+    frame = math.floor(self.animPhase or 0)
   end
   if self.camMode ~= "first" then
     self:_drawCharacter(self.playerMember, Mat4.mul(Mat4.translate(px, py, pz), Mat4.rotateY(yaw)), self.marker, slot, frame)
@@ -1244,6 +1350,10 @@ function Host:debugDump()
         tostring(self.truckError))
     end
   end
+  w("backdrop (1st/3rd sky + step-out tree clumps): cam %s, active %s, trees %s, spots %d, keys %s / %s, error %s",
+    tostring(self.camMode), tostring(require("oras.field.Backdrop").active(self)),
+    tostring(select(2, pcall(require("oras.field.Backdrop").treesHere, self))), #(self.treeSpots or {}),
+    tostring(self.backdropKeys and self.backdropKeys.sky), tostring(self.backdropKeys and self.backdropKeys.set), tostring(self.backdropError))
   do
     local okA, Music = pcall(require, "oras.audio.Music")
     if okA then w("music: %s, error %s", tostring(Music.current()), tostring(self.musicError or Music.lastError)) end
@@ -1332,9 +1442,13 @@ function Host:draw()
   self.mainW, self.mainH = mw, mh
   g.push("all")
   g.origin()
-  g.clear(0.08, 0.09, 0.12, 1)
-  local ok, err = pcall((self.boot and self._drawBoot) or (self.battleView and self._drawBattle) or self._drawWorld, self)
-  if not ok then self:_fail("draw", err) end
+  -- a boot load in progress: plain black, nothing half-loaded on screen
+  local bootLoad = self.status and (self.boot or self.firstLoad) and not self.error
+  g.clear(bootLoad and 0 or 0.08, bootLoad and 0 or 0.09, bootLoad and 0 or 0.12, 1)
+  if not bootLoad then
+    local ok, err = pcall((self.boot and self._drawBoot) or (self.battleView and self._drawBattle) or self._drawWorld, self)
+    if not ok then self:_fail("draw", err) end
+  end
   g.pop()
   local w, h = mw, mh
   g.push("all")
@@ -1425,6 +1539,10 @@ function Host:_drawTop(w, h, Text)
     Text.print(self.error .. "\n\nPress A or Escape to go back to the launcher.", 36, 36, 18, Text.INK, w - 72)
     return
   end
+  -- BOOT LOADS ARE SILENT, like every other game's Play: the first load
+  -- (dump, zones, font) and the title / intro sets loading behind the boot
+  -- stages show black, no status window. Zone loads in play keep theirs.
+  if self.status and (self.boot or self.firstLoad) then return end
   if self.status then
     Text.window(w / 2 - 220, h / 2 - 40, 440, 80)
     Text.print(self.status, w / 2 - 200, h / 2 - 26, 18, Text.INK, 400, "center")
@@ -1463,6 +1581,30 @@ function Host:_drawTop(w, h, Text)
   end
   if choice and not choice.done and Ui.list(choice.options, choice.cursor, w, h) then
     choice = nil
+  end
+  -- the room clock's setting screen (Events:openClock): HH:MM, the part
+  -- being set marked, up / down arrows on it
+  local clock = f.events and f.events.clock
+  if clock then
+    local size = 30 * s
+    local cw, ch = 220 * s, 110 * s
+    local cx, cy = w / 2 - cw / 2, oy + 30 * s
+    Text.panel(cx, cy, cw, ch, s)
+    Text.print("Set the clock", cx, cy + 8 * s, 15 * s, Text.WHITE, cw, "center")
+    local hh, mm = ("%02d"):format(clock.h), ("%02d"):format(clock.m)
+    local fw = Text.width("00", size)
+    local colon = Text.width(":", size)
+    local x0 = w / 2 - (fw * 2 + colon) / 2
+    local ty = cy + 40 * s
+    for i, part in ipairs({ { hh, x0 }, { mm, x0 + fw + colon } }) do
+      if clock.field == i then
+        Text.row(part[2] - 6 * s, ty - 4 * s, fw + 12 * s, size + 10 * s, true, s)
+        Text.print("^", part[2], ty - 20 * s, 14 * s, Text.WHITE, fw, "center")
+        Text.print("v", part[2], ty + size + 4 * s, 14 * s, Text.WHITE, fw, "center")
+      end
+      Text.print(part[1], part[2], ty, size, Text.WHITE, fw, "center")
+    end
+    Text.print(":", x0 + fw, ty, size, Text.WHITE, colon, "center")
   end
   if choice and not choice.done then
     local size = 15 * s

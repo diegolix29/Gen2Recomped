@@ -200,6 +200,13 @@ local function packUV(files)
             mats[m][key] = { x = el.x, y = el.y }
             mats[m].frames = math.max(mats[m].frames or 0, tonumber(a.frames) or 0)
             any = true
+          elseif m and el.target == H3d.TARGET.emission and el.rgba then
+            -- the emission colour (the demo effects' fade in / out: the
+            -- opening's splash columns and ripples, the speed-up lines)
+            mats[m] = mats[m] or {}
+            mats[m].em = el.rgba
+            mats[m].frames = math.max(mats[m].frames or 0, tonumber(a.frames) or 0)
+            any = true
           elseif m and el.target == H3d.TARGET.texCoord0Rot and el.v ~= nil then
             mats[m] = mats[m] or {}
             mats[m].r = el.v

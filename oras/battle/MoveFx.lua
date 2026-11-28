@@ -327,11 +327,25 @@ function M.draw(run, project, W, H)
     else
       toWorld = placement(run, l)
     end
-    if toWorld then
+    if toWorld then M.drawLive(g, l, toWorld, proj) end
+  end
+  g.pop()
+end
+
+-- one live particle file's quads through toWorld (effect space -> world)
+-- and proj (world -> screen); also the demos' particles (oras/demo/Player)
+function M.drawLive(g, l, toWorld, proj)
+  if quad == nil then
+    local ok, m = pcall(g.newMesh, 4, "fan", "stream")
+    quad = ok and m or false
+  end
+  if not quad then return end
+  do
+    do
       local ksx, ksy, ksz = l.sx or 1, l.sy or 1, l.sz or 1
       for _, q in ipairs(Sim.quads(l.sim)) do
         local img = q.texture and l.fx.images[q.texture]
-        local big = not l.cam and math.max(q.w, q.h) * math.max(ksx, ksy, ksz) > M.MAX_QUAD_CM
+        local big = not l.cam and math.max(q.w, q.h) * math.max(ksx, ksy, ksz) > (l.maxQuad or M.MAX_QUAD_CM)
         if img and q.a > 0.004 and not big then
           local rw, rh = q.w, q.h
           local qxp, qyp, qzp = q.x * ksx, q.y * ksy, q.z * ksz
@@ -419,7 +433,6 @@ function M.draw(run, project, W, H)
       end
     end
   end
-  g.pop()
 end
 
 return M

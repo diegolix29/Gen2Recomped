@@ -221,7 +221,7 @@ particles, lights, audio; DllSangoIntro's exact line timing (ARM code).
    by `Field:stepActors` a tile at a time (dir 0 up 1 down 2 left 3 right,
    9 = emote / pause; codes 6 / 232 / 233 / 235 face, 7 face the player,
    14 / 19 / 20 slow / walk / run, 43 pause `count` frames); 8E23B028 walks
-   to tile (x, y) (mode 2) or up to the player (mode 3); moveDone polls the
+   to tile (x, y) (modes 2 and 3; others up to the player); moveDone polls the
    queue. D7D30480 / D7D3CEEE remove / add a person now (overrides the
    spawn flag until the matrix changes), 4114A564(x, ?, y, person) places
    one. Text vars: B25ED5E2 player name, 2654DE74(slot, item, count),
@@ -255,9 +255,12 @@ particles, lights, audio; DllSangoIntro's exact line timing (ARM code).
    - 21D6FFB6(zone, x, ?, y, ?) = warp (the arrival ends in the house at
      16,18), applied by Field:eventFrame.
    - Plain wait(1) pauses no longer count as stuck (up to 900 frames).
-   - Saved: works 0x4000.. + flags + zone / tile in the save dir
-     (oras_story_<game>.lua), written after every script; boot loads it,
-     else a new game. F5 = new story.
+   - Saved: works 0x4000.. + flags + zone / tile, party, bag, box, play
+     time, name / form in the launcher's ACTIVE save slot
+     (saves/<game>/<slot>.lua via oras/Saves.lua, since 2026-11-27; the old
+     oras_story_<game>.lua moves into an empty slot once, kept as .bak),
+     written after every script and on SAVE; boot loads it, else a new game.
+     F5 = new story.
    Offline: new game -> Mom's "You're here at last!" -> house -> movers ->
    "go and see your new room upstairs" (0x4082 = 2).
    FURNITURE (2026-11-17, offline): entities kind 1 = script, ?, ?, ?, x,

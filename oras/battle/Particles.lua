@@ -285,7 +285,11 @@ function Sim.step(e)
       local whole = math.floor(n)
       x.carry = n - whole
       for _ = 1, whole do
-        e.particles[#e.particles + 1] = newParticle(e, em, x.b, rand)
+        local p = newParticle(e, em, x.b, rand)
+        -- e.onSpawn(p): the demos bake a new particle into world space (a
+        -- trail left behind a moving locator, oras/demo/Player.lua)
+        if e.onSpawn then e.onSpawn(p) end
+        e.particles[#e.particles + 1] = p
       end
     end
   end
@@ -310,7 +314,7 @@ function Sim.quads(e)
     local v0 = math.floor(frame / cols) * sv
     out[#out + 1] = {
       x = p.x, y = p.y, z = p.z, vx = p.vx, vy = p.vy, vz = p.vz, axis = { p.ax, p.ay, p.az },
-      w = p.sx * p.lsx, h = p.sy * p.lsy,
+      w = p.sx * p.lsx * (p.k or 1), h = p.sy * p.lsy * (p.k or 1),
       rot = { p.rx, p.ry, p.rz }, orient = b.orient, pivot = b.pivot,
       r = p.r, g = p.g, b = p.bl, a = math.max(0, math.min(1, p.a)),
       u0 = u0, v0 = v0, u1 = u0 + su, v1 = v0 + sv,

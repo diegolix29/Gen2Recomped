@@ -32,9 +32,9 @@
 -- applied in order; the per-pane opts above win over them)
 --
 -- BCLAN: pane SRT / size (CLPA), visibility (CLVI), vertex colours and
--- pane alpha (CLVC) are applied; material colours, texture SRT and texture
--- patterns are not yet.  TEV stages and blend modes beyond alpha are not
--- drawn.
+-- pane alpha (CLVC) are applied; materials with real TEV stages also get
+-- their texture SRT (CLTS) and colours (CLMC) through Layout:tevQuad (the
+-- title logo). Texture patterns are not yet; blends: alpha and additive.
 --
 -- Rectangles (lay:rect, lay:hit) and opts.at are in the CALLER's space,
 -- the coordinates `draw` was called in (e.g. the 256 x 192 bottom screen),
@@ -52,6 +52,9 @@ Layout.__index = Layout
 
 -- layout v = 0 is the image's top row as Clim decodes it
 Layout.FLIP_V = false
+-- materials with real combiner stages (the title logo's colour, shine and
+-- flash layers) go through Layout:tevQuad; false = the old one-texture quad
+Layout.TEV = true
 
 local WRAP = { [0] = "clamp", "repeat", "mirroredrepeat" }
 
@@ -205,13 +208,16 @@ end
 local function uvXform(mt, u, v)
   local m = mt and mt.matrices[1]
   if m then
-    u, v = u * m.sx + m.tx, v * m.sy + m.ty
+    -- NW4C texture SRT: scale and rotate about the texture's centre, then
+    -- translate. Mirrored halves are a child pane with scale -1 (title_upper
+    -- bars 1q/2w, plate background 3g/3k): about 0 that gave u = -u,
+    -- clamped to the edge column -- every right half smeared (2026-11-27)
+    local cu, cv = (u - 0.5) * m.sx, (v - 0.5) * m.sy
     if m.rotate ~= 0 then
       local r = math.rad(m.rotate)
-      local cu, cv = u - 0.5, v - 0.5
-      u = cu * math.cos(r) - cv * math.sin(r) + 0.5
-      v = cu * math.sin(r) + cv * math.cos(r) + 0.5
+      cu, cv = cu * math.cos(r) - cv * math.sin(r), cu * math.sin(r) + cv * math.cos(r)
     end
+    u, v = cu + 0.5 + m.tx, cv + 0.5 + m.ty
   end
   if Layout.FLIP_V then v = 1 - v end
   return u, v
@@ -228,7 +234,330 @@ local function quad(image, mt, pts, uvs, cols, alpha)
     quadMesh:setVertex(i, pts[i][1], pts[i][2], u, v, c[1], c[2], c[3], (c[4] or 1) * alpha)
   end
   quadMesh:setTexture(image)
+  -- the material's blend (Clyt: op, src, dst, logic; NW4C factors 0 zero,
+  -- 1 one, 4 src alpha, 5 1 - src alpha): dst ONE = additive -- the title
+  -- logo's glow layers (logo_eff03, title_logo_r02 / r04-r06: 1,4,1,0)
+  -- drew as plain alpha sheets and washed the logo out white
+  local bl = mt and mt.blend
+  if bl and bl[3] == 1 then
+    local bm, am = love.graphics.getBlendMode()
+    love.graphics.setBlendMode("add", "alphamultiply")
+    love.graphics.draw(quadMesh)
+    love.graphics.setBlendMode(bm, am)
+    return
+  end
   love.graphics.draw(quadMesh)
+end
+
+-- ------------------------------------------------------------ combiner
+--
+-- A material's TEV stages (Clyt mt.tev, 12 bytes each), the NW4C CTR
+-- layout encoding as read from the title logo (a/1/5/2 #1127, 2026-11-27):
+--   bytes 0-3 colour, 4-7 alpha: byte 0 = src0 | src1 << 4, byte 1 = src2 |
+--   op0 << 4, byte 2 = op1 | op2 << 4, byte 3 = combine mode; byte 8 = rgb
+--   scale | alpha scale << 4 (1 = x1, 2 = x2, 4 = x4).
+--   sources: 0-2 texture maps 1-3, 3 (map 4: white), 4 the stage's constant
+--   colour (const[stage]: 3w stage 1 adds const[1] = black, 3z masks its
+--   shine with const[1].a = 0.78), 5 primary (vertex colour x pane alpha),
+--   6 previous stage, 7 the buffer colour (animated by CLMC 0-3)
+--   operands rgb 0 rgb, 1 1-rgb, 2 a, 3 1-a, 4 r, 5 1-r, 6 g, 7 1-g, 8 b,
+--   9 1-b; alpha 0 a, 1 1-a, 2 r, 3 1-r, 4 g, 5 1-g, 6 b, 7 1-b
+--   modes (PICA order) 0 replace, 1 modulate, 2 add, 3 add signed, 4
+--   interpolate (s0 * s2 + s1 * (1 - s2)), 5 subtract, 6/7 dot3, 8 s0 * s1 +
+--   s2, 9 (s0 + s1) * s2
+-- The constant colour per stage, the operand nibbles and the scale byte are
+-- inferred from the logo's own materials (3s/3u/3w/3z/4g/4i), not from a
+-- spec. A material with a single plain stage (texture or vertex colour,
+-- modulated) keeps the old one-texture quad.
+
+local function nib(b, hi) return hi and math.floor(b / 16) or b % 16 end
+
+-- the parsed stages of a material, or nil when the plain quad is the same
+function Layout.tevOf(mt)
+  if not (mt and mt.tev and mt.tev[1]) then return nil end
+  if mt.tevParsed ~= nil then return mt.tevParsed or nil end
+  local stages, plain = {}, #mt.tev == 1
+  for i, s in ipairs(mt.tev) do
+    local b = { s:byte(1, 12) }
+    local function chan(o)
+      return { src = { nib(b[o], false), nib(b[o], true), nib(b[o + 1], false) },
+               op = { nib(b[o + 1], true), nib(b[o + 2], false), nib(b[o + 2], true) },
+               mode = b[o + 3] }
+    end
+    local st = { rgb = chan(1), a = chan(5), scaleRgb = nib(b[9], false), scaleA = nib(b[9], true) }
+    for _, c in ipairs({ st.rgb, st.a }) do
+      if c.mode > 1 or (c.src[1] ~= 0 and c.src[1] ~= 5) then plain = false end
+      if c.mode == 1 and not ((c.src[1] == 0 or c.src[1] == 5) and (c.src[2] == 0 or c.src[2] == 5)) then plain = false end
+      if c.op[1] ~= 0 or c.op[2] ~= 0 then plain = false end
+    end
+    if st.scaleRgb > 1 or st.scaleA > 1 then plain = false end
+    stages[i] = st
+  end
+  mt.tevParsed = (not plain) and stages or false
+  return mt.tevParsed or nil
+end
+
+local tevShader
+local function getTevShader()
+  if tevShader == nil then
+    local ok, sh = pcall(love.graphics.newShader, [[
+      varying vec2 vUV1;
+      varying vec2 vUV2;
+      #ifdef VERTEX
+      attribute vec2 UV1;
+      attribute vec2 UV2;
+      vec4 position(mat4 t, vec4 p) { vUV1 = UV1; vUV2 = UV2; return t * p; }
+      #endif
+      #ifdef PIXEL
+      uniform Image tex1;
+      uniform Image tex2;
+      uniform float nStage;
+      uniform float tSrc[36];
+      uniform float tOp[36];
+      uniform float tMode[12];
+      uniform float tScale[12];
+      uniform vec4 tConst[6];
+      uniform vec4 tBuf;
+      vec4 src(int s, vec4 t0, vec4 t1, vec4 t2, vec4 k, vec4 vc, vec4 prev) {
+        if (s == 0) return t0;
+        if (s == 1) return t1;
+        if (s == 2) return t2;
+        if (s == 3) return vec4(1.0);
+        if (s == 4) return k;
+        if (s == 5) return vc;
+        if (s == 7) return tBuf;
+        return prev;
+      }
+      vec3 opC(int o, vec4 c) {
+        if (o == 1) return 1.0 - c.rgb;
+        if (o == 2) return vec3(c.a);
+        if (o == 3) return vec3(1.0 - c.a);
+        if (o == 4) return vec3(c.r);
+        if (o == 5) return vec3(1.0 - c.r);
+        if (o == 6) return vec3(c.g);
+        if (o == 7) return vec3(1.0 - c.g);
+        if (o == 8) return vec3(c.b);
+        if (o == 9) return vec3(1.0 - c.b);
+        return c.rgb;
+      }
+      float opA(int o, vec4 c) {
+        if (o == 1) return 1.0 - c.a;
+        if (o == 2) return c.r;
+        if (o == 3) return 1.0 - c.r;
+        if (o == 4) return c.g;
+        if (o == 5) return 1.0 - c.g;
+        if (o == 6) return c.b;
+        if (o == 7) return 1.0 - c.b;
+        return c.a;
+      }
+      vec3 cmb3(int m, vec3 a, vec3 b, vec3 c) {
+        if (m == 1) return a * b;
+        if (m == 2) return a + b;
+        if (m == 3) return a + b - 0.5;
+        if (m == 4) return a * c + b * (1.0 - c);
+        if (m == 5) return a - b;
+        if (m == 6 || m == 7) return vec3(4.0 * dot(a - 0.5, b - 0.5));
+        if (m == 8) return a * b + c;
+        if (m == 9) return (a + b) * c;
+        return a;
+      }
+      float cmb1(int m, float a, float b, float c) {
+        if (m == 1) return a * b;
+        if (m == 2) return a + b;
+        if (m == 3) return a + b - 0.5;
+        if (m == 4) return a * c + b * (1.0 - c);
+        if (m == 5) return a - b;
+        if (m == 8) return a * b + c;
+        if (m == 9) return (a + b) * c;
+        return a;
+      }
+      vec4 effect(vec4 color, Image tex, vec2 uv, vec2 sc) {
+        vec4 t0 = Texel(tex, uv);
+        vec4 t1 = Texel(tex1, vUV1);
+        vec4 t2 = Texel(tex2, vUV2);
+        vec4 prev = color;
+        for (int i = 0; i < 6; i++) {
+          if (float(i) >= nStage) break;
+          vec4 k = tConst[i];
+          vec4 c0 = src(int(tSrc[i * 6 + 0] + 0.5), t0, t1, t2, k, color, prev);
+          vec4 c1 = src(int(tSrc[i * 6 + 1] + 0.5), t0, t1, t2, k, color, prev);
+          vec4 c2 = src(int(tSrc[i * 6 + 2] + 0.5), t0, t1, t2, k, color, prev);
+          vec4 a0 = src(int(tSrc[i * 6 + 3] + 0.5), t0, t1, t2, k, color, prev);
+          vec4 a1 = src(int(tSrc[i * 6 + 4] + 0.5), t0, t1, t2, k, color, prev);
+          vec4 a2 = src(int(tSrc[i * 6 + 5] + 0.5), t0, t1, t2, k, color, prev);
+          vec3 rgb = cmb3(int(tMode[i * 2] + 0.5), opC(int(tOp[i * 6 + 0] + 0.5), c0),
+            opC(int(tOp[i * 6 + 1] + 0.5), c1), opC(int(tOp[i * 6 + 2] + 0.5), c2));
+          float al = cmb1(int(tMode[i * 2 + 1] + 0.5), opA(int(tOp[i * 6 + 3] + 0.5), a0),
+            opA(int(tOp[i * 6 + 4] + 0.5), a1), opA(int(tOp[i * 6 + 5] + 0.5), a2));
+          prev = clamp(vec4(rgb * tScale[i * 2], al * tScale[i * 2 + 1]), 0.0, 1.0);
+        }
+        return prev;
+      }
+      #endif
+    ]])
+    tevShader = ok and sh or false
+    if not ok then Layout.tevError = tostring(sh) end
+  end
+  return tevShader or nil
+end
+
+local WHITE_IMG
+local function whiteImg()
+  if not WHITE_IMG then
+    local d = love.image.newImageData(1, 1)
+    d:setPixel(0, 0, 1, 1, 1, 1)
+    WHITE_IMG = love.graphics.newImage(d)
+  end
+  return WHITE_IMG
+end
+
+-- a texture matrix's SRT (posed by CLTS) on one uv, about the centre (see uvXform)
+local function srt(m, u, v)
+  if not m then return u, v end
+  local cu, cv = (u - 0.5) * (m.sx or 1), (v - 0.5) * (m.sy or 1)
+  if (m.rotate or 0) ~= 0 then
+    local r = math.rad(m.rotate)
+    cu, cv = cu * math.cos(r) - cv * math.sin(r), cu * math.sin(r) + cv * math.cos(r)
+  end
+  return cu + 0.5 + (m.tx or 0), cv + 0.5 + (m.ty or 0)
+end
+
+-- the material's animated values from opts.anims: texture SRT (CLTS
+-- targets 0 tx, 1 ty, 2 rotate, 3 sx, 4 sy per matrix index), constant
+-- colours (CLMC 4-27) and the buffer colour (CLMC 0-3)
+local CLTS = { [0] = "tx", "ty", "rotate", "sx", "sy" }
+local function posedMaterial(opts, mt)
+  local list = opts.anims
+  if not (list and mt.name) then return nil end
+  local out
+  for _, a in ipairs(list) do
+    local an, frame = a[1], a[2] or 0
+    local e = an and an.materials and an.materials[mt.name]
+    if e then
+      out = out or { mats = {}, const = {} }
+      for _, cv in pairs(e.CLTS or {}) do
+        local k = CLTS[cv.target]
+        local v = k and Clan.sample(cv, frame)
+        if v then
+          local i = (cv.index or 0) + 1
+          out.mats[i] = out.mats[i] or {}
+          out.mats[i][k] = v
+        end
+      end
+      for _, cv in pairs(e.CLMC or {}) do
+        local v = Clan.sample(cv, frame)
+        if v then
+          if cv.target <= 3 then
+            out.buf = out.buf or { mt.buffer[1], mt.buffer[2], mt.buffer[3], mt.buffer[4] }
+            out.buf[cv.target + 1] = v / 255
+          elseif cv.target <= 27 then
+            local ci, ch = math.floor((cv.target - 4) / 4), (cv.target - 4) % 4 + 1
+            local base = mt.const[ci] or { 1, 1, 1, 1 }
+            out.const[ci] = out.const[ci] or { base[1], base[2], base[3], base[4] }
+            out.const[ci][ch] = v / 255
+          end
+        end
+      end
+    end
+  end
+  return out
+end
+
+local function matrixOf(mt, pose, k)
+  local m = mt.matrices[k]
+  local o = pose and pose.mats[k]
+  if not o then return m end
+  m = m or { tx = 0, ty = 0, rotate = 0, sx = 1, sy = 1 }
+  return { tx = o.tx or m.tx, ty = o.ty or m.ty, rotate = o.rotate or m.rotate, sx = o.sx or m.sx, sy = o.sy or m.sy }
+end
+
+local TEV_FORMAT = {
+  { "VertexPosition", "float", 2 }, { "VertexTexCoord", "float", 2 }, { "VertexColor", "float", 4 },
+  { "UV1", "float", 2 }, { "UV2", "float", 2 },
+}
+local tevMesh
+
+-- a picture through its material's combiner: pts / cols as quad(); uvsets =
+-- the pane's uv sets (each 4 corners); every map k reads the uv set its
+-- texcoord generator names through texture matrix k
+function Layout:tevQuad(mt, stages, pts, uvsets, cols, alpha, opts)
+  local sh = getTevShader()
+  if not sh then return false end
+  local g = love.graphics
+  local pose = posedMaterial(opts, mt)
+  local imgs = {}
+  for k = 1, 3 do
+    local map = mt.maps[k]
+    local t = map and self:texture(map.texture)
+    if t then
+      t.image:setWrap(WRAP[map.wrapS] or "clamp", WRAP[map.wrapT] or "clamp")
+      imgs[k] = t.image
+    end
+  end
+  if mt.maps[1] and not imgs[1] then return false end
+  local function setOf(k)
+    local gen = mt.gens[k]
+    local s = gen and gen[2] or (k - 1)
+    if s > 2 then s = 0 end
+    return uvsets[s + 1] or uvsets[1] or { { 0, 0 }, { 1, 0 }, { 0, 1 }, { 1, 1 } }
+  end
+  local verts = {}
+  for i = 1, 4 do
+    local c = cols and cols[i] or { 1, 1, 1, 1 }
+    local v = { pts[i][1], pts[i][2] }
+    for k = 1, 3 do
+      local uv = setOf(k)[i] or { 0, 0 }
+      local u, w = srt(matrixOf(mt, pose, k), uv[1], uv[2])
+      if Layout.FLIP_V then w = 1 - w end
+      if k == 1 then v[3], v[4] = u, w
+      else v[#v + 1], v[#v + 2] = u, w end
+      if k == 1 then v[5], v[6], v[7], v[8] = c[1], c[2], c[3], (c[4] or 1) * alpha end
+    end
+    verts[i] = { v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12] }
+  end
+  tevMesh = tevMesh or g.newMesh(TEV_FORMAT, 4, "strip", "stream")
+  tevMesh:setVertices(verts)
+  tevMesh:setTexture(imgs[1] or whiteImg())
+  local srcs, ops, modes, scales, consts = {}, {}, {}, {}, {}
+  local function scl(v) return (v == 2 or v == 4) and v or 1 end
+  for i = 1, 6 do
+    local st = stages[i]
+    for k = 1, 3 do
+      srcs[(i - 1) * 6 + k] = st and st.rgb.src[k] or 6
+      srcs[(i - 1) * 6 + 3 + k] = st and st.a.src[k] or 6
+      ops[(i - 1) * 6 + k] = st and st.rgb.op[k] or 0
+      ops[(i - 1) * 6 + 3 + k] = st and st.a.op[k] or 0
+    end
+    modes[(i - 1) * 2 + 1] = st and st.rgb.mode or 0
+    modes[(i - 1) * 2 + 2] = st and st.a.mode or 0
+    scales[(i - 1) * 2 + 1] = st and scl(st.scaleRgb) or 1
+    scales[(i - 1) * 2 + 2] = st and scl(st.scaleA) or 1
+    local c = (pose and pose.const[i]) or mt.const[i] or { 1, 1, 1, 1 }
+    consts[i] = { c[1], c[2], c[3], c[4] }
+  end
+  local prev = g.getShader()
+  g.setShader(sh)
+  sh:send("tex1", imgs[2] or whiteImg())
+  sh:send("tex2", imgs[3] or whiteImg())
+  sh:send("nStage", #stages)
+  sh:send("tSrc", unpack(srcs))
+  sh:send("tOp", unpack(ops))
+  sh:send("tMode", unpack(modes))
+  sh:send("tScale", unpack(scales))
+  sh:send("tConst", unpack(consts))
+  local b = (pose and pose.buf) or mt.buffer or { 0, 0, 0, 0 }
+  sh:send("tBuf", { b[1], b[2], b[3], b[4] })
+  local bl = mt.blend
+  if bl and bl[3] == 1 then
+    local bm, am = g.getBlendMode()
+    g.setBlendMode("add", "alphamultiply")
+    g.draw(tevMesh)
+    g.setBlendMode(bm, am)
+  else
+    g.draw(tevMesh)
+  end
+  g.setShader(prev)
+  return true
 end
 
 local WHITE4 = { { 1, 1, 1, 1 }, { 1, 1, 1, 1 }, { 1, 1, 1, 1 }, { 1, 1, 1, 1 } }
@@ -250,7 +579,7 @@ local function flipBox(flip, b)
 end
 local UNIT = { 0, 0, 1, 1 }
 
-function Layout:drawWindow(p, L, T, alpha)
+function Layout:drawWindow(p, L, T, alpha, frameOnly)
   local W, H = p.w, p.h
   local frames = p.frames
   local function frameTex(i)
@@ -268,7 +597,9 @@ function Layout:drawWindow(p, L, T, alpha)
   local uv = c.uvs[1] or { { 0, 0 }, { 1, 0 }, { 0, 1 }, { 1, 1 } }
   local cx0, cx1 = L + fw - s[1], L + W - fw + s[2]
   local cy0, cy1 = T - fh + s[3], T - H + fh - s[4]
-  quad(ctex and ctex.image, cmt, { { cx0, cy0 }, { cx1, cy0 }, { cx0, cy1 }, { cx1, cy1 } }, uv, c.colours, alpha)
+  if not frameOnly then
+    quad(ctex and ctex.image, cmt, { { cx0, cy0 }, { cx1, cy0 }, { cx0, cy1 }, { cx1, cy1 } }, uv, c.colours, alpha)
+  end
   if #frames == 0 or fw == 0 then return end
   local cols = nil
   if #frames >= 8 then
@@ -410,7 +741,14 @@ function Layout:drawPane(p, parentAlpha, opts)
     local lost = not tex and mt and mt.maps and mt.maps[1] ~= nil
     if not lost then
       local pts = { { L, T }, { L + w, T }, { L, T - h }, { L + w, T - h } }
-      quad(tex and tex.image, mt, pts, uv, colours, alpha)
+      local stages = (not pic) and Layout.TEV and Layout.tevOf(mt)
+      local drawn = false
+      if stages then
+        local ok, done = pcall(self.tevQuad, self, mt, stages, pts, p.uvs, colours, alpha, opts)
+        drawn = ok and done
+        if not ok then Layout.tevError = tostring(done) end
+      end
+      if not drawn then quad(tex and tex.image, mt, pts, uv, colours, alpha) end
       -- the buffer colour feeds the combiner, not the picture directly:
       -- adding it washed the title logo out (user, 2026-11-26) -- off
       local buf = Layout.DRAW_BUFFER and mt and mt.name and posedBuffer(opts, mt.name)
@@ -429,7 +767,9 @@ function Layout:drawPane(p, parentAlpha, opts)
   elseif p.kind == "wnd1" then
     local sw, sh = p.w, p.h
     p.w, p.h = w, h
-    self:drawWindow(p, L, T, alpha)
+    -- opts.frameOnly[name]: the frame without its content (a content with
+    -- no image drew a white square -- the PokeNav's boy / girl cursor)
+    self:drawWindow(p, L, T, alpha, opts.frameOnly and opts.frameOnly[p.name])
     p.w, p.h = sw, sh
   elseif p.kind == "txt1" then
     -- the layout's own strings are mostly placeholders ("1234567890"):

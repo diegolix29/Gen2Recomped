@@ -8,9 +8,8 @@
 -- (battle models) with their demo motions (a/1/5/2 GF motion packs) or
 -- battle motions, place / turn / scale / show / hide, the player's field
 -- model, layouts with their animations (the title logo, the Game Freak
--- logo), fades. Not yet: the sets' skeletal and visibility animations
--- (bind pose; locator rides fall back to the locator's place), particles,
--- lights, sounds and cries (no audio in the port yet).
+-- logo), fades, particles (0x47, CGFX through the battles' simulator).
+-- Not yet: the sets' visibility animations, lights.
 --
 --   local p = Player.new(host, scene, member, opts)   -- opts.region (layout
 --                                                     -- group), opts.charScale
@@ -182,6 +181,18 @@ function P:load()
       yield()
     end
   end
+  -- particles (0x47 [CGFX member, 0, 1, attach, 0]: a/1/5/2 CGFX files --
+  -- the opening's pond ripples, leaf flashes, the trails behind Latios /
+  -- Latias, the speed-up lines)
+  self.pfx = {}
+  for _, r in ipairs(ops(self, 0x47)) do
+    local m = u32(r.args, 0)
+    if self.pfx[m] == nil then
+      local ok, fx = pcall(P.particleFile, sc, m)
+      self.pfx[m] = (ok and fx) or false
+      yield()
+    end
+  end
   for _, r in ipairs(ops(self, 0x59)) do
     local m = u32(r.args, 0)
     if self.layouts[m] == nil and (r.group == 0 or r.group == (self.opts.region or P.ENGLISH)) then
@@ -218,6 +229,148 @@ end
 function P:update(dt)
   self.f = self.f + dt * P.FPS
   if self.opts.loop and self.f >= self.frames then self.f = self.f % math.max(1, self.frames) end
+  local ok, why = pcall(self.stepParticles, self)
+  if not ok then self.particleError = tostring(why) end
+end
+
+-- ------------------------------------------------------------ particles
+
+-- a CGFX particle file of a/1/5/2 with its textures as LOVE images
+function P.particleFile(scene, member)
+  local Cgfx = require("oras.ctr.Cgfx")
+  local bytes = scene:member(member)
+  local fx = bytes and Cgfx.parse(bytes)
+  if not fx then return nil end
+  fx.images = {}
+  for _, t in ipairs(fx.textures) do
+    local okI, img = pcall(Cgfx.texturePixels, bytes, t)
+    if okI and img then
+      local okG, gimg = pcall(love.graphics.newImage, img)
+      if okG then gimg:setFilter("linear", "linear"); fx.images[t.name] = gimg end
+    end
+  end
+  return fx
+end
+
+-- where a particle record emits now: 0x4E [model slot, bone name] = a bone
+-- of that set model (the locator Latios / Latias fly along) with the
+-- record's scale; else 0x48 [x y z] place x 0x4C [s s s] scale
+P.LOOP_SPAN = 120   -- records longer than this re-run their emitters (guess:
+                    -- the leaf flashes / trails emit once in 9-14 frames)
+function P:particleMatrix(r, f)
+  local function pick(op)
+    local best
+    for _, q in ipairs(ops(self, op)) do
+      if q.slot == r.slot and q.start <= f and q.start >= r.start then best = q end
+    end
+    return best
+  end
+  local sx, sy, sz = 1, 1, 1
+  local s = pick(0x4C)
+  if s then sx, sy, sz = f32(s.args, 0), f32(s.args, 1), f32(s.args, 2) end
+  local at = pick(0x4E)
+  if at then
+    local mslot = u32(at.args, 0)
+    local name = at.args:sub(5, 20):gsub("%z.*$", "")
+    local mr = self:modelOn(mslot, f)
+    local sk = mr and skelOf(self, mr, f)
+    local bw = mr and sk and self.scene:bone(self.modelKeys[mr], u32(sk.args, 0), self:animFrame(sk, f), name)
+    if bw then return Mat4.mul(Mat4.mul(self:placeMatrix(mslot, f), bw), Mat4.scale(sx, sy, sz)) end
+    return Mat4.mul(self:placeMatrix(mslot, f), Mat4.scale(sx, sy, sz))
+  end
+  local x, y, z = 0, 0, 0
+  local p = pick(0x48)
+  if p then x, y, z = f32(p.args, 0), f32(p.args, 1), f32(p.args, 2) end
+  return Mat4.mul(Mat4.translate(x, y, z), Mat4.scale(sx, sy, sz))
+end
+
+-- new particles are baked into world space where they are born, so a
+-- moving emitter leaves its trail behind it
+local function bake(m)
+  local k = (math.sqrt(m[1] * m[1] + m[5] * m[5] + m[9] * m[9])
+           + math.sqrt(m[2] * m[2] + m[6] * m[6] + m[10] * m[10])
+           + math.sqrt(m[3] * m[3] + m[7] * m[7] + m[11] * m[11])) / 3
+  return function(p)
+    local x, y, z = p.x, p.y, p.z
+    p.x = m[1] * x + m[2] * y + m[3] * z + m[4]
+    p.y = m[5] * x + m[6] * y + m[7] * z + m[8]
+    p.z = m[9] * x + m[10] * y + m[11] * z + m[12]
+    local vx, vy, vz = p.vx, p.vy, p.vz
+    p.vx = m[1] * vx + m[2] * vy + m[3] * vz
+    p.vy = m[5] * vx + m[6] * vy + m[7] * vz
+    p.vz = m[9] * vx + m[10] * vy + m[11] * vz
+    if p.ax then
+      local ax, ay, az = p.ax, p.ay, p.az
+      p.ax = m[1] * ax + m[2] * ay + m[3] * az
+      p.ay = m[5] * ax + m[6] * ay + m[7] * az
+      p.az = m[9] * ax + m[10] * ay + m[11] * az
+    end
+    p.k = k
+  end
+end
+
+-- the emitters' window (frames) of a particle file
+local function window(fx)
+  local n = 1
+  for _, em in ipairs(fx.emitters or {}) do n = math.max(n, (em.delay or 0) + (em.duration or 1)) end
+  return n
+end
+
+-- run the particle records frame by frame up to the demo's frame
+function P:stepParticles()
+  if not self.pfx then return end
+  local Sim = require("oras.battle.Particles")
+  local now = math.floor(self.f)
+  if self.pf == nil or now < self.pf then self.pf, self.plive = -1, {} end
+  if now - self.pf > 90 then self.pf = now - 90 end
+  for fr = self.pf + 1, now do
+    for _, r in ipairs(ops(self, 0x47)) do
+      local fx = self.pfx[u32(r.args, 0)]
+      if fx and r.start == fr then
+        local attached = false
+        for _, q in ipairs(ops(self, 0x4E)) do
+          if q.slot == r.slot and q.start >= r.start and q.start <= math.max(r.finish, r.start) then attached = true end
+        end
+        local span = math.max(r.finish, r.start) - r.start
+        self.plive[#self.plive + 1] = {
+          rec = r, fx = fx, sim = Sim.new(fx, { seed = 7 + r.start * 31 + r.slot }),
+          loop = attached or span > P.LOOP_SPAN, window = window(fx), maxQuad = 1e9,
+        }
+      end
+    end
+    for i = #self.plive, 1, -1 do
+      local l = self.plive[i]
+      local r = l.rec
+      local stop = fr > math.max(r.finish, r.start)
+      for _, q in ipairs(ops(self, 0x4F)) do
+        if q.slot == r.slot and q.start == fr then stop = true end
+      end
+      if stop then Sim.stopEmitting(l.sim) end
+      if not l.sim.stopped then
+        if l.loop and l.sim.frame >= l.window then l.sim.frame = 0 end
+        l.sim.onSpawn = bake(self:particleMatrix(r, fr))
+      end
+      Sim.step(l.sim)
+      l.age = (l.age or 0) + 1
+      if Sim.done(l.sim) or l.age > 2000 then table.remove(self.plive, i) end
+    end
+  end
+  self.pf = now
+end
+
+-- the live particles over the 3D frame (screen quads, like the battles')
+function P:drawParticles(w, h)
+  if not (self.plive and self.plive[1]) then return end
+  local MoveFx = require("oras.battle.MoveFx")
+  local g = love.graphics
+  local sc = self.scene
+  local function proj(x, y, z) return sc:project(x, y, z, w, h) end
+  local function ident(x, y, z) return x, y, z end
+  g.push("all")
+  g.setShader()
+  g.setDepthMode()
+  for _, l in ipairs(self.plive) do pcall(MoveFx.drawLive, g, l, ident, proj) end
+  g.pop()
 end
 
 function P:done() return self.f >= self.frames end
@@ -372,6 +525,7 @@ function P:draw3D(w, h, clear)
   for _, r in ipairs(ops(self, 0x3A)) do
     if alive(r, f) and self:castFits(r) then self:drawCast(r, f) end
   end
+  self:drawParticles(w, h)
   return true
 end
 

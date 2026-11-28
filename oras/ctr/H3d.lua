@@ -785,7 +785,7 @@ end
 -- u8 (2 = vector2), then a flags word and one word per axis: a curve
 -- pointer, or the value itself when constant.
 
-H3D.TARGET = { texCoord0Scale = 19, texCoord0Rot = 20, texCoord0Trans = 21,
+H3D.TARGET = { emission = 1, texCoord0Scale = 19, texCoord0Rot = 20, texCoord0Trans = 21,
                texCoord1Trans = 24, texCoord2Trans = 27 }
 
 local function u24(d, at) local a, b, c = d:byte(at + 1, at + 3); return a + b * 256 + c * 65536 end
@@ -875,6 +875,20 @@ function H3D.materialAnimations(d, h)
           if constant then v = F(d, at)
           elseif not absent and (W(d, at) or 0) > 0 then v = readCurve(d, W(d, at)) end
           el[axis == 0 and "x" or "y"] = v
+        end
+      elseif prim == 5 then
+        -- RGBA (target 1 = material emission, the demo effects' fades): the
+        -- vector flags over four channels, curves / constants at +12..+24
+        local flags = W(d, e + 8)
+        el.rgba = {}
+        for ch = 0, 3 do
+          local constant = math.floor(flags / 2 ^ ch) % 2 == 1
+          local absent = math.floor(flags / 2 ^ (ch + 8)) % 2 == 1
+          local at = e + 12 + ch * 4
+          local v
+          if constant then v = F(d, at)
+          elseif not absent and (W(d, at) or 0) > 0 then v = readCurve(d, W(d, at)) end
+          el.rgba[ch + 1] = v
         end
       elseif prim == 0 then
         -- one float (texture rotation, target 20): the same flag bits as an

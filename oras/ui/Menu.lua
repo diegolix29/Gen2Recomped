@@ -705,7 +705,6 @@ function Screen.save(menu)
         if type(mon) == "table" and mon.species and not seen[mon.species] then seen[mon.species], dex = true, dex + 1 end
       end
     end
-    local info = love.filesystem.getInfo(host:storyFile())
     local lines
     if sc.state == "ask" then lines = { "Would you like to save the game?" }
     elseif sc.state == "saving" then lines = { "Saving...", "Don't turn off the power." }
@@ -714,7 +713,7 @@ function Screen.save(menu)
     return {
       lines = lines, place = f and f.zone and f:zoneName(f.zone) or "",
       party = #(host.party or {}), badges = host.badges or 0, dex = dex,
-      playSeconds = host.playSeconds, lastSaved = info and info.modtime,
+      playSeconds = host.playSeconds, lastSaved = host.lastSavedAt,
     }
   end
   function sc:update(input)
@@ -725,7 +724,8 @@ function Screen.save(menu)
     elseif self.state == "saving" then
       self.t = self.t + 1
       if self.t >= M.SAVE_FRAMES then
-        self.ok = pcall(host.saveStory, host)
+        local okC, okS = pcall(host.saveStory, host)
+        self.ok = okC and okS and true or false
         self.state = "done"
       end
     elseif input.a or input.b or input.tap then

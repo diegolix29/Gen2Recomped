@@ -367,6 +367,62 @@ function T.isBuildingNode(node)
   return false
 end
 T.SHELL_COLUMNS = 16
+
+-- MIRRORED BACKS (2026-11-27): the intro's step-out set (a/1/5/2 #229
+-- ad15_rs_truck_BG, mesh house1 / t01_01) models Littleroot's houses ALL
+-- ROUND -- wall area facing +z 18946 / -z 22981 -- where the field's
+-- house1 (t101_01) is a facade: +z 26656 / -z 1654, the sides (+-x) and
+-- the roof full. The game never builds a back; the cutscene just has one.
+-- Emulated for every map: a building's own camera-facing walls, mirrored
+-- from the front wall line F to the far end of its side walls, so the back
+-- carries the front's real textures (windows, wood, trims) and reaches the
+-- roof. Buildings with no side walls keep the silhouette quad below.
+T.SHELL_MIRROR = true
+local function mirrorBack(model, walls, facePos, out)
+  local front, side = {}, {}
+  for _, t in ipairs(walls) do
+    local a, b2, c = t.p[1], t.p[2], t.p[3]
+    local ux, uy, uz = b2[1] - a[1], b2[2] - a[2], b2[3] - a[3]
+    local wx, wy, wz = c[1] - a[1], c[2] - a[2], c[3] - a[3]
+    local nx, ny, nz = uy * wz - uz * wy, uz * wx - ux * wz, ux * wy - uy * wx
+    local area = math.sqrt(nx * nx + ny * ny + nz * nz)
+    if area > 0 then
+      if (facePos and nz / area > 0.5) or (not facePos and nz / area < -0.5) then front[#front + 1] = t
+      elseif math.abs(nx) / area > 0.5 then side[#side + 1] = t end
+    end
+  end
+  if #front == 0 or #side == 0 then return false end
+  local F = facePos and -math.huge or math.huge
+  for _, t in ipairs(front) do
+    for _, q in ipairs(t.p) do
+      if facePos then F = math.max(F, q[3]) else F = math.min(F, q[3]) end
+    end
+  end
+  local Bz = facePos and math.huge or -math.huge
+  for _, t in ipairs(side) do
+    for _, q in ipairs(t.p) do
+      if facePos then Bz = math.min(Bz, q[3]) else Bz = math.max(Bz, q[3]) end
+    end
+  end
+  if math.abs(F - Bz) < 8 then return false end
+  local byMesh, order = {}, {}
+  for _, t in ipairs(front) do
+    local v = byMesh[t.mesh]
+    if not v then v = {}; byMesh[t.mesh] = v; order[#order + 1] = t.mesh end
+    for c = 3, 1, -1 do
+      local q = t.p[c]
+      v[#v + 1], v[#v + 2], v[#v + 3] = q[1], q[2], F + Bz - q[3]
+      v[#v + 1], v[#v + 2] = q[4], q[5]
+      v[#v + 1], v[#v + 2], v[#v + 3], v[#v + 4] = 1, 1, 1, 1
+    end
+  end
+  for _, mi in ipairs(order) do
+    local ms = model.meshes[mi]
+    out[#out + 1] = { tex = ms.tex, wrapU = ms.wrapU, wrapV = ms.wrapV, v = byMesh[mi] }
+  end
+  return true
+end
+
 function T.shells(model)
   local parent = {}
   local function find(x)
@@ -489,6 +545,8 @@ function T.shells(model)
           if q[2] < wy0 then wy0 = q[2] end
         end
       end
+      local mirrored = T.SHELL_MIRROR and mirrorBack(model, walls, pos >= neg, out)
+      if not mirrored then
       local backAtMin = math.abs(faceZ - wz0) > math.abs(faceZ - wz1)
       local z = backAtMin and (wz0 + 0.5) or (wz1 - 0.5)
       -- the silhouette: the walls' top per column (vertices + edge points)
@@ -545,6 +603,7 @@ function T.shells(model)
       if #v > 0 and best then
         local ms = model.meshes[best]
         out[#out + 1] = { tex = ms.tex, wrapU = ms.wrapU, wrapV = ms.wrapV, v = v }
+      end
       end
     end
   end

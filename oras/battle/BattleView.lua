@@ -72,6 +72,8 @@ uniform vec4 tevConst[6];
 uniform float tevBuf[8];      // stage 0-3: rgb, alpha buffer writes
 uniform vec4 tevBufInit;
 uniform float hasUV1;         // units 1 / 2 read the mesh's second uv set
+uniform vec4 emis;            // animated material emission (demo effects' fades)
+uniform float hasEmis;
 varying vec2 vUV1;
 #ifdef VERTEX
 attribute vec2 UV1;
@@ -137,6 +139,7 @@ vec2 xf(vec2 uv, vec4 A, vec2 B) {
 }
 vec4 effect(vec4 color, Image tex, vec2 uv, vec2 sc) {
   vec4 c;
+  if (hasEmis > 0.5) color *= emis;
   if (useTev > 0.5) {
     vec4 t0 = Texel(tex, xf(uv, uvA, uvB));
     vec2 uvm = hasUV1 > 0.5 ? vUV1 : uv;
@@ -372,7 +375,7 @@ function V.buildPiece(m, dynamic)
           pass = blend == "opaque" and 1 or (blend == "add" and 3 or 2),
           tev = ms.tev, img1 = unitImage(ms.tex1, ms.wrap1), img2 = unitImage(ms.tex2, ms.wrap2),
           uvt1 = ms.uvt1, uvt2 = ms.uvt2, hasUV1 = hasUV1 and 1 or 0,
-          texName = ms.tex, tex0 = tex,
+          texName = ms.tex, tex0 = tex, mat = ms.mat,
           -- skeletal posing (oras/demo/Scene.lua)
           verts = dynamic and verts or nil, src = ms.src, model = ms.model, raw = ms.raw,
         }
@@ -406,6 +409,19 @@ local function unitUV(t, track, frames, now)
   local ty = track and tonumber(H.sampleCurve(track.y, f)) or t[6]
   local m = H.uvMatrix(t[1], t[2], t[3], t[4], tx, ty)
   return { m.m11, -m.m12, m.m21, -m.m22 }, { m.m41, 1 - m.m42 }
+end
+
+-- the animated emission colour at time now (channels with no track = 1)
+local function emission(em, frames, now)
+  local H = require("oras.ctr.H3d")
+  local f = 0
+  if (frames or 0) > 0 then f = (now * V.ANIM_FPS) % frames end
+  local c = {}
+  for ch = 1, 4 do
+    local v = em[ch] and tonumber(H.sampleCurve(em[ch], f))
+    c[ch] = v and math.max(0, math.min(1, v)) or 1
+  end
+  return c
 end
 
 local WHITE_IMAGE
@@ -472,6 +488,16 @@ local function drawPiece(sh, list, matrix, pass, now)
       end
       sh:send("uvA", ua)
       sh:send("uvB", ub)
+      -- emission fades only for the cutscene sets (oras/demo/Scene:models
+      -- sets V.EMISSION): the field's own materials animate emission too,
+      -- and multiplying it in made the town's trees fade (user, 2026-11-27)
+      local em = V.EMISSION and it.uv and it.uv.em
+      if em then
+        local okE, c = pcall(emission, em, it.uv.frames, now)
+        if okE and c then sh:send("emis", c); sh:send("hasEmis", 1) else sh:send("hasEmis", 0) end
+      else
+        sh:send("hasEmis", 0)
+      end
       if it.tev then
         local frames = it.uv and it.uv.frames or 0
         local a1, b1 = unitUV(it.uvt1, it.uv and it.uv.u1, frames, now)
@@ -491,6 +517,7 @@ local function drawPiece(sh, list, matrix, pass, now)
       g.draw(it.mesh)
     end
   end
+  sh:send("hasEmis", 0)
 end
 
 V.drawPiece = drawPiece

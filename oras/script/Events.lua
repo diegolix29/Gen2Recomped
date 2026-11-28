@@ -58,7 +58,7 @@ E.NAMES = {
   -- moveBegin(person) .. moveStep(code, dir, count, 1) .. moveEnd() queues a
   -- list for one person (255 = the player); dir 0 up 1 down 2 left 3 right,
   -- 9 = none (emotes / pauses). moveTo(code, x, mode, y, ..): mode 2 walks
-  -- to tile (x, y), mode 3 walks up to the player. The field plays the
+  -- to tile (x, y), mode 3 too (TV scene: the player to 9,14). The field plays the
   -- queues (oras/field/Field.lua stepActors); moveDone polls them.
   ["8E23B028"] = "moveTo",
   ["D7D30480"] = "hidePerson",    -- (person) leaves now (Birch / May after their scene)
@@ -72,6 +72,13 @@ E.NAMES = {
   -- and the minute hand to {VAR2}" passes (0, 0, 2, 0) and (1, 0, 2, 2):
   -- what 0 = hour, 2 = minute. ORAS reads the 3DS clock: here the PC's.
   ["6089524B"] = "timeVar",
+  -- THE ROOM CLOCK (shared 10582 with work 0x4082 = 2, traced 2026-11-27):
+  -- line 34, camera to the clock, 3535660A() = the clock-setting screen,
+  -- then 8D711D46() / B5977D74() (read as hour / minute) feed timeVar for
+  -- line 74, then Mom comes up (person 2: line 38) and 0x4082 = 3
+  ["3535660A"] = "clockSet",
+  ["8D711D46"] = "clockHour",
+  ["B5977D74"] = "clockMinute",
   -- CHOICES: the pick goes to work 0x8010 (E.ANSWER), the script reads it
   -- after its poll says done. Yes / No: 1 = Yes, 0 = No (the fossils:
   -- 1 takes it, 0 "left the Root Fossil alone"). Menus: menuBegin(x, y,
@@ -185,6 +192,48 @@ function E:openStarterPick(after)
   end
 end
 
+-- the game's clock: the PC's time plus the offset the room clock set
+-- (kept in the story, like the cartridge keeps its own clock)
+function E:now() return os.time() + (self.clockOffset or 0) end
+
+-- the clock-setting screen (3535660A): hour then minute, up / down to
+-- change, A on to the minute / to confirm, B back to the hour
+function E:openClock()
+  local t = os.date("*t", self:now())
+  self.clock = { h = t.hour, m = t.min, field = 1 }
+  self.app = { kind = "clock" }
+end
+
+function E:updateClock(input)
+  local c = self.clock
+  input = input or {}
+  local was = c.h * 60 + c.m
+  if input.upPressed or input.downPressed then
+    local d = input.upPressed and 1 or -1
+    if c.field == 1 then c.h = (c.h + d) % 24 else c.m = (c.m + d) % 60 end
+  end
+  if input.rightPressed then c.field = 2 end
+  if input.leftPressed then c.field = 1 end
+  local sfx = self.opts.sfx
+  if input.a and c.field == 1 then
+    c.field = 2
+    if sfx then sfx("SEQ_SE_DECIDE1") end
+  elseif input.a then
+    local t = os.date("*t", self:now())
+    -- the offset that makes "now" read the time set (seconds from 0)
+    self.clockOffset = (self.clockOffset or 0) + ((c.h - t.hour) * 60 + (c.m - t.min)) * 60 - t.sec
+    self.clock, self.app = nil, nil
+    if sfx then sfx("SEQ_SE_DECIDE1") end
+    return
+  elseif input.b and c.field == 2 then
+    c.field = 1
+    if sfx then sfx("SEQ_SE_CANCEL1") end
+  elseif sfx and was ~= c.h * 60 + c.m then
+    sfx("SEQ_SE_SELECT1")
+  end
+  self.idle = 0
+end
+
 function E:appDone(result)
   self.app = nil
   self.lastBattle = result
@@ -221,6 +270,14 @@ E.NAMES["59008363"] = "playerGender"
 E.SCENE_PLACE = {
   [9880] = function(female)
     return { { id = 6, x = female and 106 or 94, y = 172 } }
+  end,
+  -- the house's TV scene (10583, 0x4082 = 3, after the clock): Mom (person
+  -- 7, record by the door 15,18; the arrival left her at 17,16) waits by
+  -- the TV -- boy: TV 8,12, the player walked to 9,14, Mom faces right
+  -- (3) to him, both step left (2) and face up; girl (mirrored house): TV
+  -- 16,12, player 15,14, Mom faces left, both step right
+  [10583] = function(female)
+    return { { id = 7, x = female and 16 or 8, y = 14 } }
   end,
 }
 
@@ -404,8 +461,14 @@ function E:native(idx, args, vm)
   elseif name == "itemVar" then
     local item = self.opts.names and self.opts.names("item", args[2])
     self.vars[(args[1] or 0) + 1] = item or ("item " .. tostring(args[2])); return 0
+  elseif name == "clockSet" then
+    self:openClock()
+    if vm then vm.yieldNow = true end
+    return 0
+  elseif name == "clockHour" then return os.date("*t", self:now()).hour
+  elseif name == "clockMinute" then return os.date("*t", self:now()).min
   elseif name == "timeVar" then
-    local t = os.date("*t")
+    local t = os.date("*t", self:now())
     local v = (args[4] == 2) and t.min or (args[4] == 1 and t.sec) or t.hour
     self.vars[(args[1] or 0) + 1] = (args[4] == 2) and ("%02d"):format(v) or tostring(v)
     return 0
@@ -598,11 +661,12 @@ function E:story()
   for k, v in pairs(self.works) do if k >= 0x4000 and k < 0x8000 and v ~= 0 then works[k] = v end end
   for k in pairs(self.flags) do flags[#flags + 1] = k end
   table.sort(flags)
-  return { works = works, flags = flags }
+  return { works = works, flags = flags, clockOffset = self.clockOffset }
 end
 
 function E:setStory(st)
   self.works, self.flags = {}, {}
+  self.clockOffset = st and tonumber(st.clockOffset) or nil
   for k, v in pairs(st and st.works or {}) do self.works[tonumber(k)] = v end
   for _, f in ipairs(st and st.flags or {}) do self.flags[f] = true end
 end
@@ -679,6 +743,8 @@ function E:update(dt, input)
       return
     end
   end
+  -- the room clock's setting screen
+  if self.clock then return self:updateClock(input) end
   -- a screen is up (the battle): the script waits for appDone
   if self.app then self.idle = 0; return end
   if self.pages then

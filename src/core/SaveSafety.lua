@@ -72,9 +72,10 @@ end
 -- a decoded table that is a save, not merely a table: an empty or foreign
 -- table must never stand in for a playthrough
 function S.looksLikeSave(t)
-  -- `zelda` is the stamp src/zelda/ZeldaSaves.lua puts on a Zelda save
+  -- `zelda` is the stamp src/zelda/ZeldaSaves.lua puts on a Zelda save,
+  -- `oras` the one oras/Saves.lua puts on an ORAS story
   return type(t) == "table" and (type(t.player) == "table" or type(t.party) == "table"
-    or type(t.zelda) == "table")
+    or type(t.zelda) == "table" or type(t.oras) == "table")
 end
 
 function S.decodeSave(bytes)
