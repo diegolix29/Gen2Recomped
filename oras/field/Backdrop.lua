@@ -83,6 +83,291 @@ function B.finish(acc)
   return out
 end
 
+-- ------------------------------------------------------------ orbit trees
+-- (2026-11-28, user) The top-view ("orbit") trees are many small pieces,
+-- each modelled facing +z only: trunks are half shells, crowns open at the
+-- back. B.trees groups them into trees -- touching trunk parts
+-- (chip_wood_a) = one tree, based at its lowest part; every other piece
+-- joins the nearest trunk box within B.LEAF_REACH; crown-only pieces (no
+-- trunk near: Littleroot's south row) form B.CROWN_BIN clumps -- and
+--   * gives each tree's pieces a BACK: a mirror copy across the plane
+--     z = the tree's base z (crown-only: the piece's own back edge);
+--   * returns the spots where 1ST / 3RD person stands the jump-out scene's
+--     trees instead: { world x, ground y, world z, yaw, height }.
+B.LEAF_REACH = 70
+B.TRUNK_PAD = 4
+B.CROWN_BIN = 110
+B.TREE_FIT = 1.0             -- jump-out clump height / orbit tree height
+
+local function pieces(ms)
+  local n = #ms.v / 9
+  local par = {}
+  for i = 1, n do par[i] = i end
+  local function f(i)
+    while par[i] ~= i do par[i] = par[par[i]]; i = par[i] end
+    return i
+  end
+  local idx = ms.idx or {}
+  for t = 1, #idx - 2, 3 do
+    local a = f(idx[t])
+    par[f(idx[t + 1])] = a
+    par[f(idx[t + 2])] = a
+  end
+  local comps, list = {}, {}
+  for i = 1, n do
+    local r = f(i)
+    local c = comps[r]
+    if not c then
+      c = { x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9, z0 = 1e9, z1 = -1e9, verts = {}, ms = ms }
+      comps[r] = c; list[#list + 1] = c
+    end
+    local o = (i - 1) * 9
+    local x, y, z = ms.v[o + 1], ms.v[o + 2], ms.v[o + 3]
+    if x < c.x0 then c.x0 = x end
+    if x > c.x1 then c.x1 = x end
+    if y < c.y0 then c.y0 = y end
+    if y > c.y1 then c.y1 = y end
+    if z < c.z0 then c.z0 = z end
+    if z > c.z1 then c.z1 = z end
+    c.verts[#c.verts + 1] = i
+  end
+  return list
+end
+
+-- list = one draw's tree meshes (model space); m = model -> world;
+-- ground(wx, wz) = field height or nil. Returns copies of the meshes with
+-- backs added (the cached models stay as they are) and the spots.
+function B.trees(list, m, ground)
+  local all, trunks = {}, {}
+  for _, ms in ipairs(list) do
+    for _, c in ipairs(pieces(ms)) do
+      c.tall = (c.y1 - c.y0) > 4
+      all[#all + 1] = c
+      if c.tall and tostring(ms.tex):find("^chip_wood_a") then trunks[#trunks + 1] = c end
+    end
+  end
+  local par = {}
+  for i = 1, #trunks do par[i] = i end
+  local function f(i)
+    while par[i] ~= i do par[i] = par[par[i]]; i = par[i] end
+    return i
+  end
+  local P = B.TRUNK_PAD
+  for i = 1, #trunks do
+    local a = trunks[i]
+    for j = i + 1, #trunks do
+      local b = trunks[j]
+      if a.x0 - P <= b.x1 and b.x0 - P <= a.x1 and a.z0 - P <= b.z1 and b.z0 - P <= a.z1
+        and a.y0 - P <= b.y1 and b.y0 - P <= a.y1 then
+        par[f(j)] = f(i)
+      end
+    end
+  end
+  local trees, byRoot = {}, {}
+  for i, c in ipairs(trunks) do
+    local r = f(i)
+    local t = byRoot[r]
+    if not t then
+      t = { x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9, by = 1e9, top = -1e9 }
+      byRoot[r] = t; trees[#trees + 1] = t
+    end
+    t.x0, t.x1 = math.min(t.x0, c.x0), math.max(t.x1, c.x1)
+    t.z0, t.z1 = math.min(t.z0, c.z0), math.max(t.z1, c.z1)
+    if c.y0 < t.by then t.by, t.px, t.pz = c.y0, (c.x0 + c.x1) / 2, (c.z0 + c.z1) / 2 end
+    c.tree = t
+  end
+  local bins, crowns = {}, {}
+  for _, c in ipairs(all) do
+    if not c.tree and c.tall then
+      local cx, cz = (c.x0 + c.x1) / 2, (c.z0 + c.z1) / 2
+      local best, bd = nil, B.LEAF_REACH
+      for _, t in ipairs(trees) do
+        local dx = math.max(t.x0 - cx, 0, cx - t.x1)
+        local dz = math.max(t.z0 - cz, 0, cz - t.z1)
+        local d = math.sqrt(dx * dx + dz * dz)
+        if d < bd then best, bd = t, d end
+      end
+      c.tree = best
+      if not best and c.y0 > 15 then
+        local k = math.floor(cx / B.CROWN_BIN) .. "," .. math.floor(cz / B.CROWN_BIN)
+        local b = bins[k]
+        if not b then b = { n = 0, sx = 0, sz = 0, y0 = 1e9, top = -1e9 }; bins[k] = b; crowns[#crowns + 1] = b end
+        b.n, b.sx, b.sz = b.n + 1, b.sx + cx, b.sz + cz
+        b.y0, b.top = math.min(b.y0, c.y0), math.max(b.top, c.y1)
+      end
+    end
+    if c.tree then c.tree.top = math.max(c.tree.top, c.y1) end
+  end
+  -- the backs: each tall piece mirrored across its plane (winding flipped)
+  local out = {}
+  for _, ms in ipairs(list) do
+    local v, idx = {}, {}
+    for k = 1, #ms.v do v[k] = ms.v[k] end
+    local src = ms.idx or {}
+    for k = 1, #src do idx[k] = src[k] end
+    local remap = {}
+    for _, c in ipairs(all) do
+      if c.ms == ms and c.tall then
+        local zp = c.tree and c.tree.pz or c.z0
+        for _, i in ipairs(c.verts) do
+          local o = (i - 1) * 9
+          for k = 1, 9 do v[#v + 1] = ms.v[o + k] end
+          v[#v - 6] = 2 * zp - ms.v[o + 3]
+          remap[i] = #v / 9
+        end
+      end
+    end
+    for t = 1, #src - 2, 3 do
+      local a, b, c = remap[src[t]], remap[src[t + 1]], remap[src[t + 2]]
+      if a and b and c then idx[#idx + 1], idx[#idx + 2], idx[#idx + 3] = a, c, b end
+    end
+    local copy = {}
+    for k, val in pairs(ms) do copy[k] = val end
+    copy.v, copy.idx = v, idx
+    out[#out + 1] = copy
+  end
+  -- the spots, in world units
+  local spots = {}
+  local function add(x, y, z, top, onGround)
+    local wx = m[1] * x + m[2] * y + m[3] * z + m[4]
+    local wy = m[5] * x + m[6] * y + m[7] * z + m[8]
+    local wz = m[9] * x + m[10] * y + m[11] * z + m[12]
+    local wt = m[5] * x + m[6] * top + m[7] * z + m[8]
+    if onGround then wy = (ground and ground(wx, wz)) or (wy - 40) end
+    local h = math.sin(wx * 12.9898 + wz * 78.233) * 43758.5453
+    spots[#spots + 1] = { wx, wy, wz, (h - math.floor(h)) * math.pi * 2, math.max(30, wt - wy) }
+  end
+  for _, t in ipairs(trees) do add(t.px, t.by, t.pz, t.top) end
+  for _, b in ipairs(crowns) do add(b.sx / b.n, b.y0, b.sz / b.n, b.top, true) end
+  return out, spots
+end
+
+-- ------------------------------------------------------------ single trees
+-- (2026-11-28, user test: "just trunks everywhere") Set 229's node "tree"
+-- is the TRUNK mesh only (chip_wood_a, every trunk of the stand in one
+-- mesh); the crowns are ~40 separate chip_wood_b meshes (polySurface*),
+-- already in place in the bind pose. B.singles cuts the stand into single
+-- trees: trunk parts that touch = one tree; each crown piece (y top above
+-- 20, inside the stand's x range) joins the nearest trunk box. Each tree
+-- becomes its own piece (base centre at 0, ground y 0) for
+-- BattleView.buildPiece: { items, height }.
+B.STAND_X0 = 280             -- set 229: the tree stand is x >= this
+B.CROWN_REACH = 90
+
+function B.singles(piece)
+  local trunkMs, leafMs = {}, {}
+  for _, ms in ipairs(piece.meshes or {}) do
+    local x0, y1 = 1e9, -1e9
+    for j = 0, #ms.v / 9 - 1 do
+      local o = j * 9
+      if ms.v[o + 1] < x0 then x0 = ms.v[o + 1] end
+      if ms.v[o + 2] > y1 then y1 = ms.v[o + 2] end
+    end
+    if x0 >= B.STAND_X0 and y1 > 20 then
+      if ms.tex == "chip_wood_a" then trunkMs[#trunkMs + 1] = ms
+      elseif ms.tex == "chip_wood_b" then leafMs[#leafMs + 1] = ms end
+    end
+  end
+  -- trunks -> trees
+  local parts = {}
+  for _, ms in ipairs(trunkMs) do
+    for _, c in ipairs(pieces(ms)) do parts[#parts + 1] = c end
+  end
+  local par = {}
+  for i = 1, #parts do par[i] = i end
+  local function f(i)
+    while par[i] ~= i do par[i] = par[par[i]]; i = par[i] end
+    return i
+  end
+  local P = B.TRUNK_PAD
+  for i = 1, #parts do
+    local a = parts[i]
+    for j = i + 1, #parts do
+      local b = parts[j]
+      if a.x0 - P <= b.x1 and b.x0 - P <= a.x1 and a.z0 - P <= b.z1 and b.z0 - P <= a.z1
+        and a.y0 - P <= b.y1 and b.y0 - P <= a.y1 then
+        par[f(j)] = f(i)
+      end
+    end
+  end
+  local trees, byRoot = {}, {}
+  for i, c in ipairs(parts) do
+    local r = f(i)
+    local t = byRoot[r]
+    if not t then
+      t = { x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9, by = 1e9, top = -1e9, comps = {} }
+      byRoot[r] = t; trees[#trees + 1] = t
+    end
+    t.x0, t.x1 = math.min(t.x0, c.x0), math.max(t.x1, c.x1)
+    t.z0, t.z1 = math.min(t.z0, c.z0), math.max(t.z1, c.z1)
+    t.top = math.max(t.top, c.y1)
+    if c.y0 < t.by then t.by, t.px, t.pz = c.y0, (c.x0 + c.x1) / 2, (c.z0 + c.z1) / 2 end
+    t.comps[#t.comps + 1] = c
+  end
+  -- crowns -> nearest trunk
+  for _, ms in ipairs(leafMs) do
+    for _, c in ipairs(pieces(ms)) do
+      local cx, cz = (c.x0 + c.x1) / 2, (c.z0 + c.z1) / 2
+      local best, bd = nil, B.CROWN_REACH
+      for _, t in ipairs(trees) do
+        local dx = math.max(t.x0 - cx, 0, cx - t.x1)
+        local dz = math.max(t.z0 - cz, 0, cz - t.z1)
+        local d = math.sqrt(dx * dx + dz * dz)
+        if d < bd then best, bd = t, d end
+      end
+      if best then
+        best.comps[#best.comps + 1] = c
+        best.top = math.max(best.top, c.y1)
+      end
+    end
+  end
+  -- each tree as its own piece
+  local out = {}
+  for _, t in ipairs(trees) do
+    local byMs, order = {}, {}
+    for _, c in ipairs(t.comps) do
+      local e = byMs[c.ms]
+      if not e then e = {}; byMs[c.ms] = e; order[#order + 1] = c.ms end
+      e[#e + 1] = c
+    end
+    local meshes = {}
+    for _, ms in ipairs(order) do
+      local keep = {}
+      for _, c in ipairs(byMs[ms]) do for _, i in ipairs(c.verts) do keep[i] = true end end
+      local remap, v = {}, {}
+      for i = 1, #ms.v / 9 do
+        if keep[i] then
+          local o = (i - 1) * 9
+          for k = 1, 9 do v[#v + 1] = ms.v[o + k] end
+          v[#v - 8] = v[#v - 8] - t.px
+          v[#v - 7] = v[#v - 7] - t.by
+          v[#v - 6] = v[#v - 6] - t.pz
+          remap[i] = #v / 9
+        end
+      end
+      local idx, src = {}, ms.idx or {}
+      for k = 1, #src - 2, 3 do
+        local a, b, c = remap[src[k]], remap[src[k + 1]], remap[src[k + 2]]
+        if a and b and c then idx[#idx + 1], idx[#idx + 2], idx[#idx + 3] = a, b, c end
+      end
+      if #idx >= 3 then
+        local copy = {}
+        for k, val in pairs(ms) do copy[k] = val end
+        copy.v, copy.idx, copy.uv1 = v, idx, nil
+        meshes[#meshes + 1] = copy
+      end
+    end
+    -- a real tree: a trunk with some crown
+    if #meshes >= 2 and t.top - t.by > 40 then
+      local p = {}
+      for k, val in pairs(piece) do p[k] = val end
+      p.meshes = meshes
+      out[#out + 1] = { piece = p, height = t.top - t.by }
+    end
+  end
+  return out
+end
+
 -- ------------------------------------------------------------ resources
 
 local function scene(host)
@@ -110,6 +395,7 @@ local function clump(host)
   if not list then return nil end
   local items = {}
   local x0, y0, z0, x1, z1 = 1e9, 1e9, 1e9, -1e9, -1e9
+  local y1 = -1e9
   for _, it in ipairs(list) do
     local names = it.model and it.model.nodeNames
     local node = names and it.src and names[it.src.nodeIndex]
@@ -120,6 +406,7 @@ local function clump(host)
         if x < x0 then x0 = x end
         if x > x1 then x1 = x end
         if y < y0 then y0 = y end
+        if y > y1 then y1 = y end
         if z < z0 then z0 = z end
         if z > z1 then z1 = z end
       end
@@ -131,6 +418,7 @@ local function clump(host)
     items = items, key = key,
     centre = { (x0 + x1) / 2, y0, (z0 + z1) / 2 },
     scale = B.CELL * B.CLUMP_FILL / span,
+    height = math.max(1, y1 - y0),
   }
   return host.backdropClump
 end
@@ -139,9 +427,28 @@ end
 -- OFF (user, 2026-11-27): the clumps came out badly placed; for now the
 -- game's own trees show in every camera mode so they can be judged as they
 -- are. B.CLUMPS = true brings the clumps (and the hiding) back.
-B.CLUMPS = false
+B.CLUMPS = true   -- back ON 2026-11-28 (user): one clump per ORBIT TREE now
+                  -- (B.trees: trunk groups + crown-only bins), sized to it
+-- set 229 cut into single trees, built once (B.singles)
+local function singleTrees(host)
+  if host.backdropSingles ~= nil then return host.backdropSingles or nil end
+  host.backdropSingles = false
+  local sc = scene(host)
+  local key = sc and host.backdropKeys.set
+  local piece = key and sc.raw and sc.raw[key]
+  if not piece then return nil end
+  local View = require("oras.battle.BattleView")
+  local out = {}
+  for _, t in ipairs(B.singles(piece)) do
+    local ok, items = pcall(View.buildPiece, t.piece)
+    if ok and items and #items > 0 then out[#out + 1] = { items = items, height = t.height } end
+  end
+  if #out > 0 then host.backdropSingles = out end
+  return host.backdropSingles or nil
+end
+
 function B.treesHere(host)
-  return B.CLUMPS and B.active(host) and clump(host) ~= nil and (host.treeSpots or {})[1] ~= nil
+  return B.CLUMPS and B.active(host) and singleTrees(host) ~= nil and (host.treeSpots or {})[1] ~= nil
 end
 
 -- ------------------------------------------------------------ drawing
@@ -169,20 +476,26 @@ function B.drawSky(host, vp, eye, py)
 end
 
 -- a clump on every tree spot near the eye
+-- a single jump-out tree on every orbit tree spot near the eye, sized to
+-- the orbit tree's height. The cutscene's trees are cards made for one
+-- camera (facing -x), so each is drawn twice, crossed at 90 degrees.
 function B.drawTrees(host, vp, eye)
   if not B.treesHere(host) then return end
-  local c = clump(host)
+  local trees = singleTrees(host)
   local sc = scene(host)
-  local s, ce = c.scale, c.centre
-  local toLocal = Mat4.mul(Mat4.scale(s, s, s), Mat4.translate(-ce[1], -ce[2], -ce[3]))
   local list = {}
   local d2 = B.DRAW_DIST * B.DRAW_DIST
   local t = love.timer.getTime()
   for _, p in ipairs(host.treeSpots) do
     local dx, dz = p[1] - eye[1], p[3] - eye[3]
     if dx * dx + dz * dz < d2 then
-      local m = Mat4.mul(Mat4.translate(p[1], p[2], p[3]), Mat4.mul(Mat4.rotateY(p[4]), toLocal))
-      list[#list + 1] = { c.key, m, c.items, t }
+      local pick = trees[math.floor(p[4] * 1000) % #trees + 1]
+      local k = (p[5] or pick.height) * B.TREE_FIT / pick.height
+      for _, turn in ipairs({ 0, math.pi / 2 }) do
+        local m = Mat4.mul(Mat4.translate(p[1], p[2], p[3]),
+          Mat4.mul(Mat4.rotateY(p[4] + turn), Mat4.scale(k, k, k)))
+        list[#list + 1] = { nil, m, pick.items, t }
+      end
     end
   end
   sc:useView(vp)

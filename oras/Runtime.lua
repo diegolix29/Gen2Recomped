@@ -613,21 +613,32 @@ function Host:_upload(mat)
   -- t101_bm_trees): their own draws (skipped in 1ST / 3RD person) and the
   -- spots where oras/field/Backdrop.lua stands its 3D tree clumps
   local Backdrop = require("oras.field.Backdrop")
-  local spots = Backdrop.newSpots()
+  local treeSpots = {}
+  local function ground(wx, wz)
+    return T.height(mat, math.floor(wx / T.TILE), math.floor(wz / T.TILE))
+  end
+  -- orbit trees: backs added + the jump-out trees' spots (Backdrop.trees)
+  local function treeItems(meshes, mm, into)
+    local tms = {}
+    for _, ms in ipairs(meshes) do if Backdrop.isTree(ms.tex) then tms[#tms + 1] = ms end end
+    if #tms == 0 then return end
+    local withBacks, sp = Backdrop.trees(tms, mm, ground)
+    for _, p in ipairs(sp) do treeSpots[#treeSpots + 1] = p end
+    for _, ms in ipairs(withBacks) do
+      local it = item(ms)
+      if it then into[#into + 1] = it end
+    end
+  end
   for i, cell in ipairs(mat.cells) do
     if cell then
       local ox, oz = T.cellOrigin(mat, i)
       local m = Mat4.translate(ox, 0, oz)
       local list, trees = {}, {}
+      treeItems(cell.model.meshes, m, trees)
       for _, ms in ipairs(cell.model.meshes) do
-        local it = item(ms)
-        if it then
-          if Backdrop.isTree(ms.tex) then
-            trees[#trees + 1] = it
-            Backdrop.addVerts(spots, ms.v, m)
-          else
-            list[#list + 1] = it
-          end
+        if not Backdrop.isTree(ms.tex) then
+          local it = item(ms)
+          if it then list[#list + 1] = it end
         end
       end
       if #trees > 0 then self.draws[#self.draws + 1] = { list = trees, model = m, topTrees = true } end
@@ -643,18 +654,12 @@ function Host:_upload(mat)
           local olist, otrees = {}, {}
           local mm = Mat4.mul(Mat4.translate(o.x or 0, o.y or 0, o.z or 0),
             Mat4.mul(Mat4.rotateY(math.rad(o.ry or 0)), Mat4.scale(o.sx or 1, o.sy or 1, o.sz or 1)))
+          treeItems(om.meshes, mm, otrees)
           for _, ms in ipairs(om.meshes) do
             -- additive door glows stay off (lit by the game at night only?)
-            if ms.blend ~= "add" then
+            if ms.blend ~= "add" and not Backdrop.isTree(ms.tex) then
               local it = item(ms)
-              if it then
-                if Backdrop.isTree(ms.tex) then
-                  otrees[#otrees + 1] = it
-                  Backdrop.addVerts(spots, ms.v, mm)
-                else
-                  olist[#olist + 1] = it
-                end
-              end
+              if it then olist[#olist + 1] = it end
             end
           end
           if #otrees > 0 then self.draws[#self.draws + 1] = { list = otrees, model = mm, topTrees = true } end
@@ -687,7 +692,7 @@ function Host:_upload(mat)
       if n % 3 == 0 then coroutine.yield() end
     end
   end
-  self.treeSpots = Backdrop.finish(spots)
+  self.treeSpots = treeSpots
   self.images = images
 end
 
